@@ -1,0 +1,435 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using AudioRouteMap.Models;
+using AudioRouteMap.Native;
+using AudioRouteMap.Services;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
+
+namespace AudioRouteMap;
+
+public partial class MainWindow : Window
+{
+    private readonly AudioSnapshotCoordinator _coordinator = new();
+    private readonly AudioConfigController _config = new();
+    private readonly DispatcherTimer _pollTimer;
+    private readonly JsonSerializerOptions _jsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    private string? _latestSnapshotJson;
+    private bool _isCollecting;
+    private bool _refreshPending;
+    private bool _pendingFull;
+    private bool _pendingClearCaches;
+    private bool _autoRefresh = true;
+    private bool _webReady;
+    private int _pollCounter;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        SourceInitialized += OnSourceInitialized;
+        Loaded += OnLoaded;
+        Closed += OnClosed;
+
+        _pollTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(1500)
+        };
+        _pollTimer.Tick += async (_, _) =>
+        {
+            if (_autoRefresh && _webReady)
+            {
+                _pollCounter++;
+                await RefreshAndPushAsync(full: (_pollCounter % 20 == 0));
+            }
+        };
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        int dark = 1;
+        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        Win32AudioApis.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string userDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AudioRouteMap",
+                "WebView2");
+
+            var envOpts = new CoreWebView2EnvironmentOptions(
+                "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --enable-accelerated-2d-canvas");
+            var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, envOpts);
+            await WebView.EnsureCoreWebView2Async(env);
+
+            WebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+            WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            WebView.CoreWebView2.Settings.AreDevToolsEnabled = true;
+
+            string webUiDir = Path.Combine(AppContext.BaseDirectory, "WebUI");
+            WebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "audiomap.local",
+                webUiDir,
+                CoreWebView2HostResourceAccessKind.Allow);
+
+            WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            WebView.NavigationCompleted += async (_, args) =>
+            {
+                if (args.IsSuccess)
+                {
+                    _webReady = true;
+                    LoadingOverlay.Visibility = Visibility.Collapsed;
+                    await RefreshAndPushAsync();
+                    if (!_pollTimer.IsEnabled) _pollTimer.Start();
+                }
+            };
+
+            WebView.CoreWebView2.Navigate("https://audiomap.local/index.html");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"Failed to initialize WebView2 UI:\n{ex.Message}",
+                "AudioRouteMap",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+    }
+
+    private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            var root = doc.RootElement;
+            string? cmd = root.TryGetProperty("command", out var c) ? c.GetString() : null;
+            (bool ok, string msg)? actionRes = null;
+
+            switch (cmd)
+            {
+                case "refresh":
+                    await RefreshAndPushAsync(full: true, clearCaches: true);
+                    return;
+                case "setAutoRefresh":
+                    if (root.TryGetProperty("enabled", out var en))
+                        _autoRefresh = en.GetBoolean();
+                    if (root.TryGetProperty("intervalMs", out var ms) && ms.TryGetInt32(out int interval))
+                        _pollTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(interval, 500, 10000));
+                    return;
+                case "exportJson":
+                    ExportSnapshotJson();
+                    return;
+                case "restartAsAdmin":
+                    try
+                    {
+                        string? exe = Environment.ProcessPath;
+                        if (!string.IsNullOrEmpty(exe))
+                        {
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                            {
+                                FileName = exe,
+                                UseShellExecute = true,
+                                Verb = "runas"
+                            });
+                            Application.Current.Shutdown();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        actionRes = (false, $"Elevation cancelled: {ex.Message}");
+                    }
+                    break;
+                case "setSessionAudio":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        int pid = GetInt(root, "pid");
+                        string? sInst = root.TryGetProperty("sessionInstanceId", out var si) && si.ValueKind == JsonValueKind.String ? si.GetString() : null;
+                        float? vol = GetOptFiniteFloat(root, "volume");
+                        bool? mute = GetOptBool(root, "mute");
+                        actionRes = await Task.Run(() => _config.SetSessionVolume(epId, pid, sInst, vol, mute));
+                        break;
+                    }
+                case "setEndpointVolume":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        float? vol = GetOptFiniteFloat(root, "volume");
+                        bool? mute = GetOptBool(root, "mute");
+                        actionRes = await Task.Run(() => _config.SetEndpointVolume(epId, vol, mute));
+                        break;
+                    }
+                case "setEndpointChannelVolume":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        uint ch = GetUInt(root, "channel");
+                        float vol = GetOptFiniteFloat(root, "volume") ?? float.NaN;
+                        actionRes = await Task.Run(() => _config.SetEndpointChannelVolume(epId, ch, vol));
+                        break;
+                    }
+                case "setExclusiveMode":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        bool? allow = GetOptBool(root, "allow");
+                        bool? prio = GetOptBool(root, "priority");
+                        actionRes = await Task.Run(() => _config.SetExclusiveMode(epId, allow, prio));
+                        break;
+                    }
+                case "prepareExclusiveBypass":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        actionRes = await Task.Run(() => _config.PrepareExclusiveBypass(epId));
+                        break;
+                    }
+                case "resetEndpointFormat":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        actionRes = await Task.Run(() => _config.ResetDeviceFormat(epId));
+                        break;
+                    }
+                case "setDefaultEndpoint":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        string role = GetStr(root, "role", "All");
+                        actionRes = await Task.Run(() => _config.SetDefaultEndpoint(epId, role));
+                        break;
+                    }
+                case "setEndpointFormat":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        uint sr = GetUInt(root, "sampleRate");
+                        ushort bits = (ushort)Math.Clamp(GetUInt(root, "bitsPerSample"), 0, ushort.MaxValue);
+                        ushort ch = (ushort)Math.Clamp(GetUInt(root, "channels"), 0, ushort.MaxValue);
+                        bool isFloat = GetOptBool(root, "isFloat") ?? false;
+                        actionRes = await Task.Run(() => _config.SetEndpointFormat(epId, sr, bits, ch, isFloat));
+                        break;
+                    }
+                case "setProcessingPeriod":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        double periodMs = root.TryGetProperty("periodMs", out var pm) && pm.ValueKind == JsonValueKind.Number ? pm.GetDouble() : double.NaN;
+                        actionRes = await Task.Run(() => _config.SetProcessingPeriod(epId, periodMs));
+                        break;
+                    }
+                case "setEndpointEnabled":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        bool enabled = GetOptBool(root, "enabled") ?? true;
+                        actionRes = await Task.Run(() => _config.SetEndpointEnabled(epId, enabled));
+                        break;
+                    }
+                case "setSysFxEnabled":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        bool enabled = GetOptBool(root, "enabled") ?? true;
+                        actionRes = await Task.Run(() => _config.SetSysFxEnabled(epId, enabled));
+                        break;
+                    }
+                case "setVmParam":
+                    {
+                        string paramName = GetStr(root, "paramName");
+                        float val = GetOptFiniteFloat(root, "value") ?? float.NaN;
+                        actionRes = await Task.Run(() => _config.SetVoicemeeterParameter(paramName, val));
+                        break;
+                    }
+                case "setDriverConfig":
+                    {
+                        string subKey = GetStr(root, "subKey");
+                        string valueName = GetStr(root, "valueName");
+                        long val = root.TryGetProperty("value", out var dv) && dv.ValueKind == JsonValueKind.Number && dv.TryGetInt64(out long lv) ? lv : -1;
+                        actionRes = await Task.Run(() => _config.SetDriverConfigDword(subKey, valueName, val));
+                        break;
+                    }
+                case "setSystemAudio":
+                    {
+                        string setting = GetStr(root, "setting");
+                        string taskName = GetStr(root, "taskName");
+                        string valueName = GetStr(root, "valueName");
+                        string val = root.TryGetProperty("value", out var sv)
+                            ? (sv.ValueKind == JsonValueKind.String ? (sv.GetString() ?? "") : sv.GetRawText())
+                            : "";
+                        actionRes = await Task.Run(() => _config.SetSystemAudioSetting(setting, taskName, valueName, val));
+                        break;
+                    }
+                case "setDriverPowerIdle":
+                    {
+                        string classSubKey = GetStr(root, "classSubKey");
+                        int idleSec = GetInt(root, "idleSeconds");
+                        actionRes = await Task.Run(() => _config.SetDriverPowerIdle(classSubKey, idleSec));
+                        break;
+                    }
+                case "bulkConfigureEndpoints":
+                    {
+                        var ids = new List<string>();
+                        if (root.TryGetProperty("endpointIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var item in arr.EnumerateArray())
+                                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                                    ids.Add(item.GetString()!);
+                        }
+                        uint? sr = GetOptUInt(root, "sampleRate");
+                        ushort? bits = GetOptUInt(root, "bitsPerSample") is uint b ? (ushort)Math.Clamp(b, 0, ushort.MaxValue) : null;
+                        ushort? ch = GetOptUInt(root, "channels") is uint chv ? (ushort)Math.Clamp(chv, 0, ushort.MaxValue) : null;
+                        bool? isFloat = GetOptBool(root, "isFloat");
+                        double? periodMs = root.TryGetProperty("periodMs", out var pm) && pm.ValueKind == JsonValueKind.Number && double.IsFinite(pm.GetDouble()) ? pm.GetDouble() : null;
+                        bool? allowEx = GetOptBool(root, "allowExclusive");
+                        bool? prioEx = GetOptBool(root, "exclusivePriority");
+                        bool? sysFx = GetOptBool(root, "sysFxEnabled");
+                        bool? mute = GetOptBool(root, "mute");
+                        bool resetFmt = GetOptBool(root, "resetFormat") ?? false;
+                        actionRes = await Task.Run(() => _config.BulkConfigureEndpoints(ids, sr, bits, ch, isFloat, periodMs, allowEx, prioEx, sysFx, mute, resetFmt));
+                        break;
+                    }
+            }
+
+            if (actionRes.HasValue)
+            {
+                string resJson = JsonSerializer.Serialize(new
+                {
+                    type = "actionResult",
+                    ok = actionRes.Value.ok,
+                    message = actionRes.Value.msg
+                }, _jsonOptions);
+                if (_webReady && WebView.CoreWebView2 != null)
+                    WebView.CoreWebView2.PostWebMessageAsJson(resJson);
+                if (cmd != "restartAsAdmin" && actionRes.Value.ok)
+                {
+                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints";
+                    bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints";
+                    await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            string errJson = JsonSerializer.Serialize(new { type = "actionResult", ok = false, message = ex.Message }, _jsonOptions);
+            WebView.CoreWebView2?.PostWebMessageAsJson(errJson);
+        }
+    }
+
+    private async Task RefreshAndPushAsync(bool full = true, bool clearCaches = false)
+    {
+        if (!_webReady) return;
+        if (_isCollecting)
+        {
+            _refreshPending = true;
+            _pendingFull |= full;
+            _pendingClearCaches |= clearCaches;
+            return;
+        }
+
+        _isCollecting = true;
+        bool nextFull = full;
+        bool nextClear = clearCaches;
+        try
+        {
+            while (_webReady)
+            {
+                bool runFull = nextFull;
+                bool runClear = nextClear;
+                _refreshPending = false;
+                _pendingFull = false;
+                _pendingClearCaches = false;
+
+                var msgJson = await Task.Run(() =>
+                {
+                    if (runClear && !runFull)
+                        _coordinator.ClearCaches();
+                    var snap = runFull
+                        ? _coordinator.CollectFullSnapshot(clearCaches: runClear)
+                        : _coordinator.CollectFastSnapshot();
+                    return JsonSerializer.Serialize(new { type = "snapshot", data = snap }, _jsonOptions);
+                });
+
+                if (!_webReady) break;
+                _latestSnapshotJson = msgJson;
+                WebView.CoreWebView2?.PostWebMessageAsJson(msgJson);
+
+                if (!_refreshPending) break;
+                nextFull = _pendingFull;
+                nextClear = _pendingClearCaches;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_webReady && WebView.CoreWebView2 != null)
+            {
+                string errJson = JsonSerializer.Serialize(new { type = "error", message = ex.Message }, _jsonOptions);
+                WebView.CoreWebView2.PostWebMessageAsJson(errJson);
+            }
+        }
+        finally
+        {
+            _isCollecting = false;
+        }
+    }
+
+    private void ExportSnapshotJson()
+    {
+        string? rawJson = _latestSnapshotJson;
+        if (string.IsNullOrEmpty(rawJson)) return;
+        var dlg = new SaveFileDialog
+        {
+            Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
+            FileName = $"audio-route-snapshot-{DateTime.Now:yyyyMMdd-HHmmss}.json"
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var dataEl = doc.RootElement.TryGetProperty("data", out var d) ? d : doc.RootElement;
+            string pretty = JsonSerializer.Serialize(dataEl, new JsonSerializerOptions
+            {
+                WriteIndented = true
+            });
+            File.WriteAllText(dlg.FileName, pretty);
+        }
+    }
+
+    private static string GetStr(JsonElement root, string prop, string fallback = "") =>
+        root.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.String ? (p.GetString() ?? fallback) : fallback;
+
+    private static int GetInt(JsonElement root, string prop) =>
+        root.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out int v) ? v : 0;
+
+    private static uint GetUInt(JsonElement root, string prop) =>
+        root.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetUInt32(out uint v) ? v : 0;
+
+    private static uint? GetOptUInt(JsonElement root, string prop) =>
+        root.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetUInt32(out uint v) ? v : null;
+
+    private static float? GetOptFiniteFloat(JsonElement root, string prop)
+    {
+        if (!root.TryGetProperty(prop, out var p) || p.ValueKind != JsonValueKind.Number) return null;
+        double d = p.GetDouble();
+        return double.IsFinite(d) ? (float)d : null;
+    }
+
+    private static bool? GetOptBool(JsonElement root, string prop)
+    {
+        if (!root.TryGetProperty(prop, out var p)) return null;
+        return p.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null
+        };
+    }
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        _webReady = false;
+        _pollTimer.Stop();
+        VoicemeeterClient.Instance.Dispose();
+    }
+}

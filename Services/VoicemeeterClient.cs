@@ -1,0 +1,281 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace AudioRouteMap.Services;
+
+internal sealed class VoicemeeterClient : IDisposable
+{
+    public static readonly VoicemeeterClient Instance = new();
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DLogin();
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DLogout();
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DIsParametersDirty();
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DGetVoicemeeterType(out int pType);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
+    private delegate int DGetParameterFloat(string szParamName, out float pValue);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
+    private delegate int DSetParameterFloat(string szParamName, float value);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
+    private delegate int DSetParameters(string szParamScript);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
+    private delegate int DGetParameterStringA(string szParamName, StringBuilder szString);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DGetDeviceNumber();
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
+    private delegate int DGetDeviceDescA(int zindex, out int nType, StringBuilder szDeviceName, StringBuilder szHardwareId);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DGetLevel(int nType, int nuChannel, out float pValue);
+
+    private readonly object _lock = new();
+    private IntPtr _lib;
+    private bool _loggedIn;
+    private int _connectedPid;
+    private DLogin? _login;
+    private DLogout? _logout;
+    private DIsParametersDirty? _dirty;
+    private DGetVoicemeeterType? _getType;
+    private DGetParameterFloat? _getFloat;
+    private DSetParameterFloat? _setFloat;
+    private DSetParameters? _setParams;
+    private DGetParameterStringA? _getStr;
+    private DGetDeviceNumber? _outNum;
+    private DGetDeviceDescA? _outDesc;
+    private DGetDeviceNumber? _inNum;
+    private DGetDeviceDescA? _inDesc;
+    private DGetLevel? _getLevel;
+
+    private VoicemeeterClient() { }
+
+    public (bool ready, int pid, string exePath) EnsureConnected()
+    {
+        int vmPid = 0;
+        var allProcs = Process.GetProcesses();
+        try
+        {
+            foreach (var p in allProcs)
+            {
+                try
+                {
+                    if (vmPid == 0 && p.ProcessName.StartsWith("voicemeeter", StringComparison.OrdinalIgnoreCase))
+                        vmPid = p.Id;
+                }
+                catch { }
+            }
+        }
+        finally
+        {
+            foreach (var p in allProcs)
+            {
+                try { p.Dispose(); } catch { }
+            }
+        }
+
+        try
+        {
+            if (vmPid == 0)
+            {
+                DisconnectInternal();
+                return (false, 0, "");
+            }
+
+            string exePath = ProcessInspector.TryGetExePath(vmPid);
+            string? dir = !string.IsNullOrEmpty(exePath) ? Path.GetDirectoryName(exePath) : null;
+            if (string.IsNullOrEmpty(dir)) return (false, 0, "");
+
+            string dllPath = Path.Combine(dir, Environment.Is64BitProcess ? "VoicemeeterRemote64.dll" : "VoicemeeterRemote.dll");
+            if (!File.Exists(dllPath)) return (false, 0, "");
+
+            lock (_lock)
+            {
+                if (_connectedPid != 0 && _connectedPid != vmPid)
+                {
+                    DisconnectInternalUnlocked();
+                }
+
+                if (_lib == IntPtr.Zero)
+                {
+                    if (!NativeLibrary.TryLoad(dllPath, out _lib))
+                        return (false, 0, "");
+
+                    _login = GetExport<DLogin>("VBVMR_Login");
+                    _logout = GetExport<DLogout>("VBVMR_Logout");
+                    _dirty = GetExport<DIsParametersDirty>("VBVMR_IsParametersDirty");
+                    _getType = GetExport<DGetVoicemeeterType>("VBVMR_GetVoicemeeterType");
+                    _getFloat = GetExport<DGetParameterFloat>("VBVMR_GetParameterFloat");
+                    _setFloat = GetExport<DSetParameterFloat>("VBVMR_SetParameterFloat");
+                    _setParams = GetExport<DSetParameters>("VBVMR_SetParameters");
+                    _getStr = GetExport<DGetParameterStringA>("VBVMR_GetParameterStringA");
+                    _outNum = GetExport<DGetDeviceNumber>("VBVMR_Output_GetDeviceNumber");
+                    _outDesc = GetExport<DGetDeviceDescA>("VBVMR_Output_GetDeviceDescA");
+                    _inNum = GetExport<DGetDeviceNumber>("VBVMR_Input_GetDeviceNumber");
+                    _inDesc = GetExport<DGetDeviceDescA>("VBVMR_Input_GetDeviceDescA");
+                    _getLevel = GetExport<DGetLevel>("VBVMR_GetLevel");
+                }
+
+                if (!_loggedIn && _login != null)
+                {
+                    if (_login() >= 0)
+                    {
+                        _loggedIn = true;
+                        _connectedPid = vmPid;
+                        Thread.Sleep(60);
+                    }
+                }
+
+                return (_loggedIn, vmPid, exePath);
+            }
+        }
+        catch
+        {
+            return (false, 0, "");
+        }
+    }
+
+    public bool TryGetState(out int vmType, out List<(string mode, string name, string hw)> outDescs, out List<(string mode, string name, string hw)> inDescs)
+    {
+        vmType = 0;
+        outDescs = new();
+        inDescs = new();
+        lock (_lock)
+        {
+            if (!_loggedIn || _dirty == null || _getType == null) return false;
+            _dirty();
+            if (_getType(out vmType) != 0) return false;
+            if (_outNum != null && _outDesc != null) outDescs = ReadDescs(_outNum, _outDesc);
+            if (_inNum != null && _inDesc != null) inDescs = ReadDescs(_inNum, _inDesc);
+            return true;
+        }
+    }
+
+    public bool GetFloat(string param, out float val)
+    {
+        val = 0;
+        lock (_lock)
+        {
+            return _loggedIn && _getFloat != null && _getFloat(param, out val) == 0;
+        }
+    }
+
+    public bool GetString(string param, out string val)
+    {
+        val = "";
+        lock (_lock)
+        {
+            if (!_loggedIn || _getStr == null) return false;
+            var sb = new StringBuilder(256);
+            if (_getStr(param, sb) != 0) return false;
+            val = sb.ToString().Trim();
+            return true;
+        }
+    }
+
+    public bool GetLevel(int type, int ch, out float val)
+    {
+        val = 0;
+        lock (_lock)
+        {
+            return _loggedIn && _getLevel != null && _getLevel(type, ch, out val) == 0;
+        }
+    }
+
+    public (bool ok, string msg) SetParameter(string paramName, float value)
+    {
+        if (string.IsNullOrWhiteSpace(paramName) || !float.IsFinite(value))
+            return (false, "Invalid Voicemeeter parameter or value.");
+
+        var (ready, _, _) = EnsureConnected();
+        if (!ready) return (false, "Voicemeeter is not running.");
+
+        lock (_lock)
+        {
+            if (_setParams == null && _setFloat == null)
+                return (false, "Missing VoicemeeterRemote set exports.");
+
+            string script = $"{paramName} = {value.ToString(CultureInfo.InvariantCulture)};";
+            int rc = _setParams != null ? _setParams(script) : _setFloat!(paramName, value);
+            if (rc != 0 && _setFloat != null)
+                rc = _setFloat(paramName, value);
+
+            if (rc != 0)
+                return (false, $"Voicemeeter returned {rc} for {paramName}");
+
+            // Allow Voicemeeter's 20ms audio/UI loop to commit the parameter before we read back
+            Thread.Sleep(75);
+            _dirty?.Invoke();
+            return (true, $"Voicemeeter: {paramName} = {value}");
+        }
+    }
+
+    private static List<(string mode, string name, string hw)> ReadDescs(DGetDeviceNumber getNum, DGetDeviceDescA getDesc)
+    {
+        var list = new List<(string, string, string)>();
+        int count = getNum();
+        for (int i = 0; i < count; i++)
+        {
+            var dn = new StringBuilder(256);
+            var hw = new StringBuilder(256);
+            if (getDesc(i, out int tp, dn, hw) == 0)
+            {
+                string mode = tp switch
+                {
+                    1 => "MME",
+                    3 => "WDM",
+                    4 => "KS",
+                    5 => "ASIO",
+                    _ => $"Type({tp})"
+                };
+                list.Add((mode, dn.ToString().Trim(), hw.ToString().Trim()));
+            }
+        }
+        return list;
+    }
+
+    private T? GetExport<T>(string name) where T : Delegate
+    {
+        return _lib != IntPtr.Zero && NativeLibrary.TryGetExport(_lib, name, out IntPtr addr)
+            ? Marshal.GetDelegateForFunctionPointer<T>(addr)
+            : null;
+    }
+
+    private void DisconnectInternal()
+    {
+        lock (_lock)
+        {
+            DisconnectInternalUnlocked();
+        }
+    }
+
+    private void DisconnectInternalUnlocked()
+    {
+        if (_loggedIn && _logout != null)
+        {
+            try { _logout(); } catch { }
+        }
+        _loggedIn = false;
+        _connectedPid = 0;
+        if (_lib != IntPtr.Zero)
+        {
+            try { NativeLibrary.Free(_lib); } catch { }
+            _lib = IntPtr.Zero;
+        }
+    }
+
+    public void Dispose() => DisconnectInternal();
+}

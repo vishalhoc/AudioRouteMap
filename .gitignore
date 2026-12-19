@@ -1,0 +1,14 @@
+# Build outputs
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.cache
+*.log
+.vs/
+.vscode/
+
+# Release zips & scratch
+*.zip
+*.dump.json

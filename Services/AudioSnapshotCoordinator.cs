@@ -1,0 +1,166 @@
+using System.Diagnostics;
+using System.Security.Principal;
+using AudioRouteMap.Models;
+
+namespace AudioRouteMap.Services;
+
+internal sealed class AudioSnapshotCoordinator
+{
+    private readonly ApoRegistryCollector _apoCollector = new();
+    private readonly CoreAudioCollector _coreAudioCollector;
+    private readonly KernelDeviceCollector _kernelCollector = new();
+    private readonly LegacyApiCollector _legacyCollector = new();
+    private readonly AudioServiceCollector _serviceCollector = new();
+    private readonly VirtualRouterCollector _virtualRouterCollector = new();
+    private readonly AudioGraphBuilder _graphBuilder = new();
+
+    private readonly object _sync = new();
+    private AudioSnapshot? _lastFullSnapshot;
+
+    public AudioSnapshotCoordinator()
+    {
+        _coreAudioCollector = new CoreAudioCollector(_apoCollector);
+    }
+
+    public void ClearCaches()
+    {
+        lock (_sync)
+        {
+            _apoCollector.ClearCache();
+            _coreAudioCollector.ClearStaticCache();
+        }
+    }
+
+    public AudioSnapshot CollectFullSnapshot(bool clearCaches = false)
+    {
+        lock (_sync)
+        {
+            if (clearCaches)
+            {
+                _apoCollector.ClearCache();
+                _coreAudioCollector.ClearStaticCache();
+            }
+
+            var sw = Stopwatch.StartNew();
+
+            var (endpoints, sessions) = _coreAudioCollector.Collect();
+
+            var extraHardwareIds = endpoints
+                .Select(e => e.Topology.HardwareDeviceId)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+
+            var kernelDevices = _kernelCollector.CollectAudioKernelDevices(extraHardwareIds);
+            DriverConfigService.PopulateAll(endpoints, kernelDevices);
+            var legacyApis = _legacyCollector.Collect(endpoints, kernelDevices);
+            var services = _serviceCollector.CollectAudioServices();
+            var registeredApos = _apoCollector.CollectAllRegisteredApos();
+            var virtualRouters = _virtualRouterCollector.Collect(endpoints, kernelDevices);
+            var systemConfig = SystemAudioConfigService.Collect();
+            ApplyRouterExclusiveFlags(endpoints, virtualRouters);
+
+            bool isElevated = false;
+            try
+            {
+                using var id = WindowsIdentity.GetCurrent();
+                isElevated = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch { }
+
+            var snapshot = new AudioSnapshot
+            {
+                TimestampUtc = DateTime.UtcNow,
+                MachineName = Environment.MachineName,
+                OsVersion = Environment.OSVersion.VersionString,
+                UserName = Environment.UserName,
+                IsElevated = isElevated,
+                AudioServices = services,
+                Endpoints = endpoints,
+                Sessions = sessions,
+                LegacyApis = legacyApis,
+                KernelDevices = kernelDevices,
+                RegisteredApos = registeredApos,
+                VirtualRouters = virtualRouters,
+                SystemConfig = systemConfig
+            };
+
+            snapshot.Graph = _graphBuilder.Build(snapshot);
+            sw.Stop();
+            snapshot.CollectionDurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
+
+            _lastFullSnapshot = snapshot;
+            return snapshot;
+        }
+    }
+
+    public AudioSnapshot CollectFastSnapshot()
+    {
+        lock (_sync)
+        {
+            if (_lastFullSnapshot == null)
+                return CollectFullSnapshot();
+
+            var sw = Stopwatch.StartNew();
+            var (topologyChanged, sessions) = _coreAudioCollector.CollectFastUpdate(_lastFullSnapshot.Endpoints);
+            if (topologyChanged)
+                return CollectFullSnapshot();
+
+            var routers = _virtualRouterCollector.Collect(_lastFullSnapshot.Endpoints, _lastFullSnapshot.KernelDevices);
+            ApplyRouterExclusiveFlags(_lastFullSnapshot.Endpoints, routers);
+
+            var next = new AudioSnapshot
+            {
+                TimestampUtc = DateTime.UtcNow,
+                MachineName = _lastFullSnapshot.MachineName,
+                OsVersion = _lastFullSnapshot.OsVersion,
+                UserName = _lastFullSnapshot.UserName,
+                IsElevated = _lastFullSnapshot.IsElevated,
+                AudioServices = _lastFullSnapshot.AudioServices,
+                Endpoints = _lastFullSnapshot.Endpoints,
+                Sessions = sessions,
+                LegacyApis = _lastFullSnapshot.LegacyApis,
+                KernelDevices = _lastFullSnapshot.KernelDevices,
+                RegisteredApos = _lastFullSnapshot.RegisteredApos,
+                VirtualRouters = routers,
+                SystemConfig = _lastFullSnapshot.SystemConfig
+            };
+            next.Graph = _graphBuilder.Build(next);
+            sw.Stop();
+            next.CollectionDurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
+            _lastFullSnapshot = next;
+            return next;
+        }
+    }
+
+    private static void ApplyRouterExclusiveFlags(List<AudioEndpointInfo> endpoints, List<VirtualRouterInfo> routers)
+    {
+        var epById = endpoints.ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var router in routers)
+        {
+            foreach (var bus in router.Buses)
+            {
+                if (bus.Kind != "Physical" || string.IsNullOrWhiteSpace(bus.TargetEndpointId)) continue;
+                bool isExclusiveMode = bus.DriverMode.Equals("KS", StringComparison.OrdinalIgnoreCase) ||
+                                       bus.DriverMode.Equals("WDM", StringComparison.OrdinalIgnoreCase) ||
+                                       bus.DriverMode.Equals("ASIO", StringComparison.OrdinalIgnoreCase);
+                if (isExclusiveMode && epById.TryGetValue(bus.TargetEndpointId, out var ep))
+                {
+                    ep.IsExclusiveInUse = true;
+                    ep.ExclusiveInUseBy = $"{router.Edition} Bus {bus.BusId} ({bus.DriverMode})";
+                }
+            }
+            foreach (var st in router.Strips)
+            {
+                if (st.Kind != "Hardware" || string.IsNullOrWhiteSpace(st.SourceEndpointId)) continue;
+                bool isExclusiveMode = st.SourceDriverMode.Equals("KS", StringComparison.OrdinalIgnoreCase) ||
+                                       st.SourceDriverMode.Equals("WDM", StringComparison.OrdinalIgnoreCase) ||
+                                       st.SourceDriverMode.Equals("ASIO", StringComparison.OrdinalIgnoreCase);
+                if (isExclusiveMode && epById.TryGetValue(st.SourceEndpointId, out var ep))
+                {
+                    ep.IsExclusiveInUse = true;
+                    ep.ExclusiveInUseBy = $"{router.Edition} {st.Name} ({st.SourceDriverMode})";
+                }
+            }
+        }
+    }
+}

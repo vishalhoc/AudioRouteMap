@@ -1,0 +1,60 @@
+<p align="center">
+  <img src="Assets/app.png" alt="Windows Audio Route Map" width="128" height="128" />
+</p>
+
+<h1 align="center">Windows Audio Route Map</h1>
+
+<p align="center">
+  Real-time Windows audio stack visualizer, path health diagnostics, and live configurator.<br/>
+  Traces every audio path from <strong>Applications</strong> → <strong>Client APIs</strong> → <strong>WASAPI Engine</strong> → <strong>APOs / DSP Routers</strong> → <strong>KS Topology</strong> → <strong>Kernel Drivers (.sys)</strong> → <strong>Hardware / Jacks / Bluetooth</strong>.
+</p>
+
+---
+
+## Features
+
+- **7-Layer Live Routing Map**
+  - Interactive GPU-accelerated zoom/pan canvas with smooth `requestAnimationFrame` camera transitions and mouse-wheel/trackpad zoom.
+  - Real-time signal meters, active vs. silent path highlighting, click-only wire labels, and expandable selected node cards with inline Volume, Mute, Default Role (`Device` / `Comms` / `Both`), Spatial Audio, Exclusive Mode (`Ex.A` / `Ex.C`), and SysFx icons.
+  - Transparent visibility toggles for **MME / DS / MIDI**, **ASIO**, **KS Devices**, **Loaded MME/DS Links**, **Router Internal Bridges**, **Unplugged / Offline**, **Hide Self**, and **Group Apps per Device**.
+  - Accurate **Virtual Cable loopback** (`CABLE Input` → `.sys` → `CABLE Output`) and **Voicemeeter Potato / Banana / Standard** live strip → bus → hardware routing via `VoicemeeterRemote64.dll`.
+
+- **Path Health & Mismatch Diagnostics + 1-Click Auto-Fix**
+  - Automatically flags **Sample Rate mismatches** (real `Mix SR ≠ Device SR`, VB-Audio internal SR vs. endpoints, Voicemeeter cross-path, Virtual Cable), **bit-depth truncation**, **channel downmix**, **muted active endpoints/buses/strips**, **`Ex.C` while `Ex.A` is OFF**, **Windows 11 Voice Clarity / Offload / Composite APOs**, **driver problem codes**, and **active driver idle sleep > 0s**.
+  - **1-click `Fix`** button beside `Locate` on every auto-fixable issue plus **`Fix All Auto-Fixable`**.
+
+- **Multi-Node Selection & Bulk Endpoint Configurator**
+  - `Ctrl+Click` / `Shift+Click` nodes to align **Sample Rate / Bit Depth**, **Engine Period (ms)**, **Exclusive Mode**, **SysFx / APO bypass**, **Mute**, **OEM Reset**, and **VB-Audio internal SR** across multiple devices at once.
+
+- **Real Windows Controls & OS Tuning**
+  - Per-endpoint hardware format probing (Exclusive `IsFormatSupported`), `IAudioClient3` engine period, per-channel balance, Exclusive Mode bypass status (`audiodg.exe` Shared vs. Exclusive/KS), and Windows 11 `Disable_SysFx` / Voice Clarity (`VocaEffectPack`) bypass.
+  - **OS Tuning** panel for **Communications Ducking**, **Accessibility Mono Mix**, **MMCSS** (`SystemResponsiveness`, `Tasks\Audio`, `Tasks\Pro Audio`), and per-driver **`PowerSettings` idle sleep timeout** (`0s` = disable sleep to stop pops/clicks/stutter).
+  - Sticky **"Unsaved changes — live refresh paused"** guard so live polls never revert your edits before saving.
+
+- **5 Deep Inspector Tabs**
+  1. `Routing Map`
+  2. `Endpoints & Latency`
+  3. `APOs & Effects`
+  4. `MME / DSound / ASIO / MIDI`
+  5. `Kernel Drivers & Bus`
+
+---
+
+## Downloads
+
+Download either build from the [**Releases**](../../releases) page:
+
+- **`AudioRouteMap-v1.0.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
+- **`AudioRouteMap-v1.0.0-win-x64-self-contained.zip`** — Standalone (~70 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
+
+> **Note:** Click **Run as Admin** inside the app when editing protected `HKLM` settings (MMCSS, VB-Audio registry, Driver `PowerSettings`).
+
+## Build from Source
+
+Requires **.NET 8 SDK** on Windows 10/11:
+
+```powershell
+dotnet build -c Release
+```
+
+Output: `bin\Release\net8.0-windows\AudioRouteMap.exe`

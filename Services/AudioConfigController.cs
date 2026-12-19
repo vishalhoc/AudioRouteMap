@@ -1,0 +1,513 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using AudioRouteMap.Native;
+
+namespace AudioRouteMap.Services;
+
+internal sealed class AudioConfigController
+{
+    private const uint CLSCTX_ALL = 0x17;
+
+    public (bool ok, string message) SetSessionVolume(string endpointId, int pid, string? sessionInstanceId, float? volumeScalar, bool? mute)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid endpoint ID.");
+        if (volumeScalar.HasValue && !float.IsFinite(volumeScalar.Value))
+            return (false, "Invalid session volume value.");
+
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                return (false, "Endpoint not found.");
+            try
+            {
+                var iid = AudioConstants.IID_IAudioSessionManager2;
+                if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out var obj) != 0 || obj == null)
+                    return (false, "Failed to activate IAudioSessionManager2.");
+                try
+                {
+                    var mgr = (IAudioSessionManager2)obj;
+                    if (mgr.GetSessionEnumerator(out var sEnum) != 0 || sEnum == null)
+                        return (false, "Failed to enumerate sessions.");
+                    try
+                    {
+                        sEnum.GetCount(out int count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (sEnum.GetSession(i, out var ctrl) != 0 || ctrl == null) continue;
+                            try
+                            {
+                                var ctrl2 = ctrl as IAudioSessionControl2;
+                                uint spid = 0;
+                                string sInst = "";
+                                if (ctrl2 != null)
+                                {
+                                    ctrl2.GetProcessId(out spid);
+                                    ctrl2.GetSessionInstanceIdentifier(out sInst);
+                                }
+                                bool match = (!string.IsNullOrEmpty(sessionInstanceId) && string.Equals(sInst, sessionInstanceId, StringComparison.OrdinalIgnoreCase)) ||
+                                             (spid == pid && string.IsNullOrEmpty(sessionInstanceId));
+                                if (match && ctrl is ISimpleAudioVolume sav)
+                                {
+                                    Guid ctx = Guid.Empty;
+                                    int hr = 0;
+                                    if (volumeScalar.HasValue)
+                                        hr = sav.SetMasterVolume(Math.Clamp(volumeScalar.Value, 0f, 1f), ref ctx);
+                                    if (hr == 0 && mute.HasValue)
+                                        hr = sav.SetMute(mute.Value, ref ctx);
+                                    return hr == 0
+                                        ? (true, "Session audio updated.")
+                                        : (false, $"Session audio HRESULT 0x{hr:X8}");
+                                }
+                            }
+                            finally { Marshal.ReleaseComObject(ctrl); }
+                        }
+                        return (false, "Matching session no longer active.");
+                    }
+                    finally { Marshal.ReleaseComObject(sEnum); }
+                }
+                finally { Marshal.ReleaseComObject(obj); }
+            }
+            finally { Marshal.ReleaseComObject(dev); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
+
+    public (bool ok, string message) SetEndpointVolume(string endpointId, float? volumeScalar, bool? mute)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid endpoint ID.");
+        if (volumeScalar.HasValue && !float.IsFinite(volumeScalar.Value))
+            return (false, "Invalid volume value.");
+
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                return (false, "Endpoint not found.");
+            try
+            {
+                var iid = AudioConstants.IID_IAudioEndpointVolume;
+                if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out var obj) != 0 || obj == null)
+                    return (false, "Endpoint volume control unavailable.");
+                try
+                {
+                    var vol = (IAudioEndpointVolume)obj;
+                    Guid ctx = Guid.Empty;
+                    int hr = 0;
+                    if (volumeScalar.HasValue)
+                        hr = vol.SetMasterVolumeLevelScalar(Math.Clamp(volumeScalar.Value, 0f, 1f), ref ctx);
+                    if (hr == 0 && mute.HasValue)
+                        hr = vol.SetMute(mute.Value, ref ctx);
+                    return hr == 0 ? (true, "Endpoint volume updated.") : (false, $"SetVolume HRESULT 0x{hr:X8}");
+                }
+                finally { Marshal.ReleaseComObject(obj); }
+            }
+            finally { Marshal.ReleaseComObject(dev); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
+
+    public (bool ok, string message) SetEndpointChannelVolume(string endpointId, uint channelIndex, float volumeScalar)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid endpoint ID.");
+        if (!float.IsFinite(volumeScalar))
+            return (false, "Invalid channel volume value.");
+
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                return (false, "Endpoint not found.");
+            try
+            {
+                var iid = AudioConstants.IID_IAudioEndpointVolume;
+                if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out var obj) != 0 || obj == null)
+                    return (false, "Endpoint volume control unavailable.");
+                try
+                {
+                    var vol = (IAudioEndpointVolume)obj;
+                    Guid ctx = Guid.Empty;
+                    int hr = vol.SetChannelVolumeLevelScalar(channelIndex, Math.Clamp(volumeScalar, 0f, 1f), ref ctx);
+                    return hr == 0 ? (true, $"Channel {channelIndex + 1} volume updated.") : (false, $"SetChannelVolume HRESULT 0x{hr:X8}");
+                }
+                finally { Marshal.ReleaseComObject(obj); }
+            }
+            finally { Marshal.ReleaseComObject(dev); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
+
+    public (bool ok, string message) SetExclusiveMode(string endpointId, bool? allowExclusive, bool? exclusivePriority)
+    {
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                int hr = 0;
+                if (allowExclusive.HasValue)
+                {
+                    var k = AudioConstants.PKEY_AudioEndpoint_AllowExclusiveMode;
+                    var pv = new PropVariant { vt = 11, ptr1 = new IntPtr(allowExclusive.Value ? -1 : 0) };
+                    hr = pc.SetPropertyValue(endpointId, 0, ref k, ref pv);
+                }
+                if (hr == 0 && exclusivePriority.HasValue)
+                {
+                    var k = AudioConstants.PKEY_AudioEndpoint_ExclusiveModePriority;
+                    var pv = new PropVariant { vt = 11, ptr1 = new IntPtr(exclusivePriority.Value ? -1 : 0) };
+                    hr = pc.SetPropertyValue(endpointId, 0, ref k, ref pv);
+                }
+                return hr == 0
+                    ? (true, "Exclusive mode policy updated.")
+                    : (false, $"SetPropertyValue HRESULT 0x{hr:X8}");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) PrepareExclusiveBypass(string endpointId)
+    {
+        var r = SetExclusiveMode(endpointId, true, true);
+        return r.ok
+            ? (true, "Exclusive Mode (Ex.A) & Priority enabled. Apps using Exclusive/KS now bypass audiodg.exe mixer & SRC.")
+            : r;
+    }
+
+    public (bool ok, string message) ResetDeviceFormat(string endpointId)
+    {
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                int hr = pc.ResetDeviceFormat(endpointId);
+                return hr == 0
+                    ? (true, "Reset endpoint format to hardware OEM default.")
+                    : (false, $"ResetDeviceFormat failed (HRESULT 0x{hr:X8}).");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetDefaultEndpoint(string endpointId, string roleMode)
+    {
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                int hr = 0;
+                if (roleMode.Equals("All", StringComparison.OrdinalIgnoreCase) ||
+                    roleMode.Equals("Both", StringComparison.OrdinalIgnoreCase))
+                {
+                    hr = pc.SetDefaultEndpoint(endpointId, ERole.eConsole);
+                    if (hr == 0) hr = pc.SetDefaultEndpoint(endpointId, ERole.eMultimedia);
+                    if (hr == 0) hr = pc.SetDefaultEndpoint(endpointId, ERole.eCommunications);
+                }
+                else if (roleMode.Equals("Console", StringComparison.OrdinalIgnoreCase) ||
+                         roleMode.Equals("Device", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Match Windows Sound Settings "Default Device" (Console + Multimedia)
+                    hr = pc.SetDefaultEndpoint(endpointId, ERole.eConsole);
+                    if (hr == 0) hr = pc.SetDefaultEndpoint(endpointId, ERole.eMultimedia);
+                }
+                else
+                {
+                    var role = roleMode.ToLowerInvariant() switch
+                    {
+                        "communications" => ERole.eCommunications,
+                        "multimedia" => ERole.eMultimedia,
+                        _ => ERole.eConsole
+                    };
+                    hr = pc.SetDefaultEndpoint(endpointId, role);
+                }
+                return hr == 0 ? (true, $"Default endpoint updated ({roleMode}).") : (false, $"IPolicyConfig HRESULT 0x{hr:X8}");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetEndpointFormat(string endpointId, uint sampleRate, ushort bitsPerSample, ushort channels, bool isFloat)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid endpoint ID.");
+        if (sampleRate == 0 || channels == 0 || bitsPerSample == 0 || (bitsPerSample % 8) != 0)
+            return (false, "Invalid audio format parameters.");
+
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                // Get current device format to preserve channel mask & valid structure
+                uint channelMask = channels switch
+                {
+                    1 => 0x4u,
+                    2 => 0x3u,
+                    6 => 0x3Fu,
+                    8 => 0x63Fu,
+                    _ => 0u
+                };
+
+                if (pc.GetDeviceFormat(endpointId, 0, out IntPtr curPtr) == 0 && curPtr != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var cur = Marshal.PtrToStructure<WaveFormatEx>(curPtr);
+                        if (cur.wFormatTag == 0xFFFE && cur.nChannels == channels)
+                        {
+                            var extCur = Marshal.PtrToStructure<WaveFormatExtensible>(curPtr);
+                            channelMask = extCur.dwChannelMask;
+                        }
+                    }
+                    finally { Marshal.FreeCoTaskMem(curPtr); }
+                }
+
+                ushort blockAlign = (ushort)(channels * (bitsPerSample / 8));
+                var subFormat = isFloat
+                    ? new Guid("00000003-0000-0010-8000-00AA00389B71") // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+                    : new Guid("00000001-0000-0010-8000-00AA00389B71"); // KSDATAFORMAT_SUBTYPE_PCM
+
+                var wfxExt = new WaveFormatExtensible
+                {
+                    Format = new WaveFormatEx
+                    {
+                        wFormatTag = 0xFFFE,
+                        nChannels = channels,
+                        nSamplesPerSec = sampleRate,
+                        nBlockAlign = blockAlign,
+                        nAvgBytesPerSec = sampleRate * blockAlign,
+                        wBitsPerSample = bitsPerSample,
+                        cbSize = 22
+                    },
+                    wValidBitsPerSample = bitsPerSample,
+                    dwChannelMask = channelMask,
+                    SubFormat = subFormat
+                };
+
+                int size = Marshal.SizeOf<WaveFormatExtensible>();
+                IntPtr pNew = Marshal.AllocCoTaskMem(size);
+                try
+                {
+                    Marshal.StructureToPtr(wfxExt, pNew, false);
+                    int hr = pc.SetDeviceFormat(endpointId, pNew, IntPtr.Zero);
+                    if (hr != 0)
+                        return (false, $"SetDeviceFormat failed (HRESULT 0x{hr:X8}). This format may be unsupported or locked by exclusive mode.");
+                    return (true, $"Format changed to {sampleRate} Hz · {bitsPerSample}-bit · {channels}ch.");
+                }
+                finally { Marshal.FreeCoTaskMem(pNew); }
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetProcessingPeriod(string endpointId, double periodMs)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid endpoint ID.");
+        if (!double.IsFinite(periodMs) || periodMs <= 0 || periodMs > 1000)
+            return (false, "Invalid engine period (ms).");
+
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                long hns = (long)Math.Round(periodMs * 10000.0);
+                int hr = pc.SetProcessingPeriod(endpointId, ref hns);
+                return hr == 0
+                    ? (true, $"Engine processing period set to {periodMs:0.##} ms.")
+                    : (false, $"SetProcessingPeriod failed (HRESULT 0x{hr:X8}). Try running as Administrator if access is denied.");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetEndpointEnabled(string endpointId, bool enabled)
+    {
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                int hr = pc.SetEndpointVisibility(endpointId, enabled ? 1 : 0);
+                return hr == 0
+                    ? (true, enabled ? "Endpoint enabled." : "Endpoint disabled.")
+                    : (false, $"SetEndpointVisibility failed (HRESULT 0x{hr:X8}). Administrator privileges may be required.");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetSysFxEnabled(string endpointId, bool enabled)
+    {
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                var key = AudioConstants.PKEY_AudioEndpoint_Disable_SysFx;
+                var pv = new PropVariant
+                {
+                    vt = 19, // VT_UI4
+                    ptr1 = new IntPtr(enabled ? 0 : 1)
+                };
+                int hr = pc.SetPropertyValue(endpointId, 1, ref key, ref pv);
+                return hr == 0
+                    ? (true, enabled ? "APOs / Audio Enhancements enabled (Disable_SysFx=0)." : "APOs / Audio Enhancements bypassed (Disable_SysFx=1).")
+                    : (false, $"SetPropertyValue failed (HRESULT 0x{hr:X8}). Try 'Run as Admin'.");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetVoicemeeterParameter(string paramName, float value)
+    {
+        if (string.IsNullOrWhiteSpace(paramName))
+            return (false, "Invalid Voicemeeter parameter name.");
+        if (!float.IsFinite(value))
+            return (false, "Invalid Voicemeeter parameter value.");
+        return VoicemeeterClient.Instance.SetParameter(paramName, value);
+    }
+
+    public (bool ok, string message) SetDriverConfigDword(string subKey, string valueName, long value)
+    {
+        return DriverConfigService.SetRegistryDword(subKey, valueName, value);
+    }
+
+    public (bool ok, string message) SetSystemAudioSetting(string setting, string taskName, string valueName, string value)
+    {
+        return setting.ToLowerInvariant() switch
+        {
+            "ducking" when int.TryParse(value, out int d) => SystemAudioConfigService.SetDucking(d),
+            "monomix" => SystemAudioConfigService.SetMonoMix(value.Equals("true", StringComparison.OrdinalIgnoreCase) || value == "1"),
+            "responsiveness" when int.TryParse(value, out int r) => SystemAudioConfigService.SetSystemResponsiveness(r),
+            "mmcsstask" => SystemAudioConfigService.SetMmcssTaskSetting(taskName, valueName, value),
+            _ => (false, $"Unsupported system audio setting '{setting}'.")
+        };
+    }
+
+    public (bool ok, string message) SetDriverPowerIdle(string classSubKey, int idleSeconds)
+    {
+        return SystemAudioConfigService.SetDriverPowerIdle(classSubKey, idleSeconds);
+    }
+
+    public (bool ok, string message) BulkConfigureEndpoints(
+        List<string> endpointIds,
+        uint? sampleRate,
+        ushort? bitsPerSample,
+        ushort? channels,
+        bool? isFloat,
+        double? periodMs,
+        bool? allowExclusive,
+        bool? exclusivePriority,
+        bool? sysFxEnabled,
+        bool? mute,
+        bool resetFormat)
+    {
+        var ids = endpointIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (ids.Count == 0)
+            return (false, "No endpoints selected for bulk configuration.");
+
+        int okCount = 0;
+        int failCount = 0;
+        var failures = new List<string>();
+
+        foreach (var epId in ids)
+        {
+            var epErrors = new List<string>();
+
+            if (resetFormat)
+            {
+                var r = ResetDeviceFormat(epId);
+                if (!r.ok) epErrors.Add($"Reset: {r.message}");
+            }
+            else if (sampleRate.HasValue && sampleRate.Value > 0 && bitsPerSample.HasValue && bitsPerSample.Value > 0)
+            {
+                ushort targetCh = channels.HasValue && channels.Value > 0
+                    ? channels.Value
+                    : GetCurrentEndpointChannels(epId);
+                bool targetFloat = isFloat ?? (bitsPerSample.Value == 32);
+                var r = SetEndpointFormat(epId, sampleRate.Value, bitsPerSample.Value, targetCh, targetFloat);
+                if (!r.ok) epErrors.Add($"Format: {r.message}");
+            }
+
+            if (periodMs.HasValue && periodMs.Value > 0)
+            {
+                var r = SetProcessingPeriod(epId, periodMs.Value);
+                if (!r.ok) epErrors.Add($"Period: {r.message}");
+            }
+
+            if (allowExclusive.HasValue || exclusivePriority.HasValue)
+            {
+                var r = SetExclusiveMode(epId, allowExclusive, exclusivePriority);
+                if (!r.ok) epErrors.Add($"Exclusive: {r.message}");
+            }
+
+            if (sysFxEnabled.HasValue)
+            {
+                var r = SetSysFxEnabled(epId, sysFxEnabled.Value);
+                if (!r.ok) epErrors.Add($"SysFx: {r.message}");
+            }
+
+            if (mute.HasValue)
+            {
+                var r = SetEndpointVolume(epId, null, mute.Value);
+                if (!r.ok) epErrors.Add($"Mute: {r.message}");
+            }
+
+            if (epErrors.Count == 0)
+                okCount++;
+            else
+            {
+                failCount++;
+                string shortId = epId.Length > 10 ? epId[^9..] : epId;
+                failures.Add($"{shortId}: {string.Join("; ", epErrors)}");
+            }
+        }
+
+        if (failCount == 0)
+            return (true, $"Bulk config applied to {okCount}/{ids.Count} endpoint(s).");
+
+        string detail = string.Join(" | ", failures.Take(3));
+        if (failures.Count > 3) detail += $" (+{failures.Count - 3} more)";
+        return (okCount > 0, $"Bulk config: {okCount} succeeded, {failCount} failed. {detail}");
+    }
+
+    private static ushort GetCurrentEndpointChannels(string endpointId)
+    {
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                if (pc.GetDeviceFormat(endpointId, 0, out IntPtr ptr) == 0 && ptr != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var wfx = Marshal.PtrToStructure<WaveFormatEx>(ptr);
+                        if (wfx.nChannels > 0) return wfx.nChannels;
+                    }
+                    finally { Marshal.FreeCoTaskMem(ptr); }
+                }
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch { }
+        return 2;
+    }
+}

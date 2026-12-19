@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Windows Audio Route Map</title>
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 12h3l3-7 4 14 3-7h5"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Windows Audio Route Map</div>
+          <div class="brand-sub" id="sysMeta">Waiting for live telemetry...</div>
+        </div>
+      </div>
+
+      <nav class="tabs" id="mainTabs">
+        <button class="tab active" data-tab="map" data-tip="Interactive 7-layer live signal routing diagram from Apps to Hardware/Bluetooth/Jacks.">Routing Map</button>
+        <button class="tab" data-tab="endpoints" data-tip="All Render & Capture endpoints with Mix/Device sample rate, bit depth, IAudioClient3 latency, volume & SysFx status.">Endpoints &amp; Latency</button>
+        <button class="tab" data-tab="apos" data-tip="All Audio Processing Objects (Realtek, DTS, Microsoft, Intel) attached to endpoints in SFX → MFX → EFX order.">APOs &amp; Effects</button>
+        <button class="tab" data-tab="legacy" data-tip="Legacy MME (waveOut/waveIn), DirectSound GUIDs, ASIO drivers, MIDI ports, and Mixers mapped to endpoints.">MME / DSound / ASIO / MIDI</button>
+        <button class="tab" data-tab="drivers" data-tip="PnP Kernel Audio Drivers (.sys), parent PCI/USB/Bluetooth bus hierarchy, and Windows Audio Services.">Kernel Drivers &amp; Bus</button>
+      </nav>
+
+      <div class="toolbar-actions">
+        <div class="search-wrap">
+          <input type="text" id="searchInput" placeholder="Filter app, device, APO, .sys, BT..." />
+          <button id="clearSearchBtn" title="Clear filter">&times;</button>
+        </div>
+        <button class="btn" id="pauseBtn" title="Pause/Resume Live Updates">
+          <span class="live-dot" id="liveDot"></span>
+          <span id="pauseLabel">Live</span>
+        </button>
+        <select class="btn-select" id="intervalSelect" title="Live telemetry polling interval">
+          <option value="750">0.75s</option>
+          <option value="1500" selected>1.5s</option>
+          <option value="3000">3s</option>
+          <option value="5000">5s</option>
+        </select>
+        <button class="btn" id="refreshBtn" title="Force Full Refresh">Refresh</button>
+        <button class="btn" id="exportBtn" title="Export Complete Snapshot JSON">Export</button>
+        <button class="btn" id="osTuningBtn" title="Windows OS Audio Tuning: MMCSS, Communications Ducking, Mono Mix, and Driver Idle Sleep (PowerSettings)">OS Tuning</button>
+        <button class="btn" id="adminBtn" title="Restart as Administrator for protected system/registry audio settings" style="display:none">Run as Admin</button>
+      </div>
+    </header>
+    <div class="toast" id="toastBanner"></div>
+    <div class="hover-tip" id="hoverTip"></div>
+
+    <!-- Sub-toolbar (Filters + Live Service Pills) -->
+    <div class="subbar">
+      <div class="filter-group" id="flowFilters">
+        <button class="pill active" data-flow="all" data-tip="Show all active Output, Input, and Bidirectional audio paths.">All Flows</button>
+        <button class="pill" data-flow="Render" data-tip="Show only playback / output routing paths (Speakers, Headphones, Bluetooth A2DP, HDMI, Virtual Inputs).">Output (Render)</button>
+        <button class="pill" data-flow="Capture" data-tip="Show only recording / input routing paths (Microphones, Headsets, Stereo Mix, Virtual Outputs).">Input (Capture)</button>
+        <button class="pill" data-flow="activeSignal" data-tip="Show only paths currently carrying an active audio stream or live audio signal.">Active Signal Only</button>
+        <label class="toggle-chip" data-tip="Include disconnected, unplugged, or disabled historical Windows audio endpoints and hardware.">
+          <input type="checkbox" id="showOfflineToggle" />
+          <span>Show Unplugged / Offline</span>
+        </label>
+        <label class="toggle-chip" data-tip="Show legacy MME (waveOut/waveIn), DirectSound, and MIDI wrapper nodes in Layer 1 on the Routing Map.">
+          <input type="checkbox" id="showLegacyMapToggle" checked />
+          <span>Show MME / DS / MIDI</span>
+        </label>
+        <label class="toggle-chip" data-tip="Show registered ASIO drivers and their direct driver connections (Layer 1 → Layer 5 Kernel Drivers).">
+          <input type="checkbox" id="showAsioToggle" checked />
+          <span>Show ASIO</span>
+        </label>
+        <label class="toggle-chip" data-tip="Show Kernel Streaming (KS) topology devices, pins, subunits, and KS connections in Layer 4.">
+          <input type="checkbox" id="showKsToggle" checked />
+          <span>Show KS Devices</span>
+        </label>
+        <label class="toggle-chip" data-tip="Show dotted reference wires from apps to matching MME / DirectSound nodes whenever those DLLs are loaded in the process (in addition to the primary WASAPI path).">
+          <input type="checkbox" id="showLoadedApiLinksToggle" checked />
+          <span>Show Loaded MME / DS Links</span>
+        </label>
+        <label class="toggle-chip" data-tip="Show raw internal endpoint→KS→virtual-driver bridge edges even when an endpoint is already consumed by a live DSP router like Voicemeeter.">
+          <input type="checkbox" id="showRouterBridgesToggle" />
+          <span>Show Router Internal Bridges</span>
+        </label>
+        <label class="toggle-chip" data-tip="Hide or show AudioRouteMap's own monitoring sessions on the map and session tables.">
+          <input type="checkbox" id="hideSelfToggle" checked />
+          <span>Hide AudioRouteMap (Self)</span>
+        </label>
+        <label class="toggle-chip" data-tip="Group multiple applications sharing the same endpoint into one compact Voicemeeter-style stacked card with per-app Mute & live signal dots.">
+          <input type="checkbox" id="groupAppsToggle" />
+          <span>Group Apps per Device</span>
+        </label>
+      </div>
+
+      <div class="status-pills-wrap" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <button class="pill health-pill" id="healthIssuesBtn" style="display:none" data-tip="Click to open Path Health &amp; Mismatch Diagnostics Report (sample rate mismatches, mutes, driver sleep, problems).">⚠ 0 Issues</button>
+        <div class="status-pills" id="servicePills"></div>
+      </div>
+    </div>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- TAB 1: Interactive 7-Layer Routing Map -->
+      <section class="view active" id="view-map">
+        <div class="canvas-controls">
+          <button class="btn-sm" id="zoomInBtn" title="Zoom In">+</button>
+          <button class="btn-sm" id="zoomOutBtn" title="Zoom Out">−</button>
+          <button class="btn-sm" id="fitBtn" title="Fit Entire Graph to Window (F)">Fit View</button>
+          <button class="btn-sm zoom-readout" id="zoomResetBtn" title="Reset Zoom to 100%">100%</button>
+          <button class="btn-sm trace-chip" id="clearTraceBtn" style="display:none" title="Clear focused path trace">Tracing · Clear ×</button>
+          <span class="map-stats" id="mapStats"></span>
+          <div class="legend">
+            <span><i class="dot render"></i> Render →</span>
+            <span><i class="dot capture"></i> ← Capture</span>
+            <span><i class="dot virtual"></i> DSP / Bus</span>
+            <span><i class="dot pulse"></i> Live Audio</span>
+            <span><i class="dot idle"></i> Open / Silent</span>
+          </div>
+        </div>
+
+        <div class="map-viewport" id="mapViewport">
+          <div class="map-world" id="mapWorld">
+            <div class="lane-headers" id="laneHeaders"></div>
+            <svg class="wires-svg" id="wiresSvg"></svg>
+            <div class="nodes-layer" id="nodesLayer"></div>
+            <svg class="wire-hit-svg" id="wireHitSvg"></svg>
+            <svg class="wire-labels-svg" id="wireLabelsSvg"></svg>
+          </div>
+          <div class="empty-map-overlay" id="emptyMapOverlay" style="display:none">
+            <div>No nodes match your current filters.</div>
+            <button class="btn" id="resetFiltersBtn">Reset Filters</button>
+          </div>
+          <div class="multi-select-bar" id="multiSelectBar" style="display:none">
+            <span id="multiSelectCount" class="mono">0 selected</span>
+            <button class="btn-sm primary" id="bulkConfigBtn" data-tip="Configure sample rate, bit depth, engine period, exclusive mode, SysFx bypass, or mute across all selected endpoints at once.">Bulk Configure</button>
+            <button class="btn-sm" id="selectActiveEpsBtn" data-tip="Select all currently Active audio endpoints for bulk alignment.">Select Active</button>
+            <button class="btn-sm" id="clearMultiBtn" data-tip="Clear multi-selection (Ctrl+Click any node to add/remove).">Clear</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Endpoints & Latency Matrix -->
+      <section class="view" id="view-endpoints">
+        <div class="panel-scroll" id="endpointsTableWrap"></div>
+      </section>
+
+      <!-- TAB 3: APOs & Effects -->
+      <section class="view" id="view-apos">
+        <div class="panel-scroll" id="aposWrap"></div>
+      </section>
+
+      <!-- TAB 4: Legacy & MIDI APIs -->
+      <section class="view" id="view-legacy">
+        <div class="panel-scroll" id="legacyWrap"></div>
+      </section>
+
+      <!-- TAB 5: Kernel Drivers, Services & Bus -->
+      <section class="view" id="view-drivers">
+        <div class="panel-scroll" id="driversWrap"></div>
+      </section>
+
+      <!-- Deep Inspector Drawer -->
+      <aside class="inspector" id="inspector">
+        <div class="inspector-header">
+          <div>
+            <div class="inspector-kicker" id="inspKicker">INSPECTOR</div>
+            <div class="inspector-title" id="inspTitle">Select any node</div>
+          </div>
+          <button class="btn-close" id="closeInspectorBtn">&times;</button>
+        </div>
+        <div class="dirty-banner" id="dirtyBanner" style="display:none">
+          <span>Unsaved changes — live refresh paused</span>
+          <button type="button" class="mini-btn" id="discardDirtyBtn">Discard</button>
+        </div>
+        <div class="inspector-body" id="inspBody">
+          <div class="empty-hint">
+            Click any application, API, endpoint, APO, KS topology node, kernel driver, or hardware jack/Bluetooth device to trace its complete live path and inspect every internal property.
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

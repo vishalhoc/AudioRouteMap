@@ -1,0 +1,33 @@
+<Window x:Class="AudioRouteMap.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="Windows Audio Route Map — Real-Time Stack Inspector"
+        Icon="pack://application:,,,/Assets/app.ico"
+        Width="1540"
+        Height="940"
+        MinWidth="1080"
+        MinHeight="680"
+        Background="#0B0F17"
+        WindowStartupLocation="CenterScreen">
+    <Grid Background="#0B0F17">
+        <wv2:WebView2 x:Name="WebView"
+                      DefaultBackgroundColor="#0B0F17" />
+        <Border x:Name="LoadingOverlay"
+                Background="#0B0F17"
+                Visibility="Visible">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock Text="Windows Audio Route Map"
+                           Foreground="#E2E8F0"
+                           FontSize="22"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="Scanning CoreAudio, APOs, KS Topology, Drivers, MME, DirectSound, ASIO..."
+                           Foreground="#94A3B8"
+                           FontSize="13"
+                           Margin="0,8,0,0"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
