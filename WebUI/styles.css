@@ -553,10 +553,10 @@ html, body {
   z-index: 25;
 }
 .node-card.selected-expanded {
-  width: 348px !important;
+  width: 318px !important;
   height: auto !important;
   min-height: 92px;
-  transform: translate(-40px, -10px);
+  transform: translateX(-25px);
   background: linear-gradient(180deg, #1a2740 0%, #121b2d 100%);
   border-color: rgba(56, 189, 248, 0.78);
   padding: 11px 13px;
@@ -1482,4 +1482,98 @@ button[data-tip], .ctrl-btn[data-tip], .tab[data-tip], .pill[data-tip] { cursor:
 }
 .node-card.plugin-card {
   border-left-color: #a78bfa !important;
+}
+
+/* Minimalistic Grouped Device / Driver / BT / KS Cards */
+.dev-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 5px;
+}
+.dev-group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(10, 16, 27, 0.65);
+  border: 1px solid rgba(35, 48, 70, 0.55);
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+  min-width: 0;
+}
+.dev-group-row:hover {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.dev-group-row.row-active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.78);
+}
+.dev-row-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #475569;
+  flex-shrink: 0;
+}
+.dev-row-dot.stream { background: #38bdf8; }
+.dev-row-dot.live { background: #34d399; box-shadow: 0 0 6px #34d399; }
+.dev-row-dot.warn { background: #f59e0b; }
+.dev-row-dot.error { background: #f87171; }
+.dev-row-name {
+  font-size: 10.5px;
+  color: #e2e8f0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dev-row-meta {
+  font-family: var(--mono);
+  font-size: 9px;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+/* Interactive Draggable Wire Port Handles (Plugin Patching) */
+.port-handle {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #0e1726;
+  border: 2px solid #a78bfa;
+  transform: translateY(-50%);
+  cursor: crosshair;
+  z-index: 30;
+  opacity: 0;
+  transition: opacity 0.14s, transform 0.14s, background 0.14s;
+}
+.port-handle.in-port { left: -7px; border-color: #34d399; }
+.port-handle.out-port { right: -7px; border-color: #a78bfa; }
+.node-card:hover .port-handle,
+.node-card.selected .port-handle,
+.node-card.plugin-card .port-handle,
+.wiring-active .port-handle {
+  opacity: 1;
+}
+.port-handle:hover {
+  transform: translateY(-50%) scale(1.28);
+  background: #a78bfa;
+}
+.port-handle.in-port:hover { background: #34d399; }
+.node-card.drop-ready {
+  outline: 2px solid #a78bfa !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 18px rgba(167, 139, 250, 0.48) !important;
+}
+.wire-drag-preview {
+  fill: none;
+  stroke: #c4b5fd;
+  stroke-width: 2.5;
+  stroke-dasharray: 7 5;
+  pointer-events: none;
 }

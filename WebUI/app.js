@@ -24,6 +24,7 @@
     hideSelf: true,
     hideSystemSounds: true,
     groupByApp: true,
+    groupDevices: true,
     groupApps: false,
     search: '',
     paused: false,
@@ -69,6 +70,7 @@
   const hideSelfToggle = document.getElementById('hideSelfToggle');
   const hideSysSoundsToggle = document.getElementById('hideSysSoundsToggle');
   const groupByAppToggle = document.getElementById('groupByAppToggle');
+  const groupDevicesToggle = document.getElementById('groupDevicesToggle');
   const groupAppsToggle = document.getElementById('groupAppsToggle');
   const mapViewport = document.getElementById('mapViewport');
   const mapWorld = document.getElementById('mapWorld');
@@ -251,6 +253,7 @@
         hideSelf: state.hideSelf,
         hideSystemSounds: state.hideSystemSounds,
         groupByApp: state.groupByApp,
+        groupDevices: state.groupDevices,
         groupApps: state.groupApps,
         showOffline: state.showOffline,
         showLegacyMap: state.showLegacyMap,
@@ -269,6 +272,7 @@
     if (typeof cfg.hideSelf === 'boolean') state.hideSelf = cfg.hideSelf;
     if (typeof cfg.hideSystemSounds === 'boolean') state.hideSystemSounds = cfg.hideSystemSounds;
     if (typeof cfg.groupByApp === 'boolean') state.groupByApp = cfg.groupByApp;
+    if (typeof cfg.groupDevices === 'boolean') state.groupDevices = cfg.groupDevices;
     if (typeof cfg.groupApps === 'boolean') state.groupApps = cfg.groupApps;
     if (typeof cfg.showOffline === 'boolean') state.showOffline = cfg.showOffline;
     if (typeof cfg.showLegacyMap === 'boolean') state.showLegacyMap = cfg.showLegacyMap;
@@ -287,6 +291,7 @@
     if (hideSelfToggle) hideSelfToggle.checked = state.hideSelf;
     if (hideSysSoundsToggle) hideSysSoundsToggle.checked = state.hideSystemSounds;
     if (groupByAppToggle) groupByAppToggle.checked = state.groupByApp;
+    if (groupDevicesToggle) groupDevicesToggle.checked = state.groupDevices;
     if (groupAppsToggle) groupAppsToggle.checked = state.groupApps;
     if (cfg.pollIntervalMs && intervalSelect) {
       intervalSelect.value = String(cfg.pollIntervalMs);
@@ -357,6 +362,7 @@
     state.hideSelf = true;
     state.hideSystemSounds = true;
     state.groupByApp = true;
+    state.groupDevices = true;
     state.groupApps = false;
     showOfflineToggle.checked = false;
     if (showLegacyMapToggle) showLegacyMapToggle.checked = true;
@@ -366,6 +372,7 @@
     if (hideSelfToggle) hideSelfToggle.checked = true;
     if (hideSysSoundsToggle) hideSysSoundsToggle.checked = true;
     if (groupByAppToggle) groupByAppToggle.checked = true;
+    if (groupDevicesToggle) groupDevicesToggle.checked = true;
     if (groupAppsToggle) groupAppsToggle.checked = false;
     syncLoadedApiChipState();
     document.querySelectorAll('#flowFilters .pill').forEach(p => p.classList.toggle('active', p.dataset.flow === 'all'));
@@ -394,6 +401,11 @@
   });
   groupByAppToggle?.addEventListener('change', () => {
     state.groupByApp = groupByAppToggle.checked;
+    persistSettings();
+    renderActiveView();
+  });
+  groupDevicesToggle?.addEventListener('change', () => {
+    state.groupDevices = groupDevicesToggle.checked;
     persistSettings();
     renderActiveView();
   });
@@ -920,7 +932,7 @@
       if (!state.showKs && n.category === 'KSTopology') continue;
       if (state.flowFilter === 'Render' && n.flow === 'Capture') continue;
       if (state.flowFilter === 'Capture' && n.flow === 'Render') continue;
-      if (state.flowFilter === 'activeSignal' && !n.isActiveSignal) continue;
+      if (state.flowFilter === 'activeSignal' && !n.isActiveSignal && n.category !== 'Plugin') continue;
       allowed.add(n.id);
     }
 
@@ -1140,6 +1152,118 @@
       edges = [...remappedEdges.values()];
     }
 
+    // Group repeated device/driver/BT/KS/API nodes within each stage into clean minimalist cards
+    if (state.groupDevices) {
+      const stripParens = (t) => {
+        const s = (t || '').trim();
+        const m = s.match(/\(([^)]+)\)\s*$/);
+        return m ? m[1].trim() : s;
+      };
+      const getGroupSpec = (n) => {
+        if (n.category === 'App' || n.category === 'AppGroup' || n.category === 'Plugin' || n.category === 'RouterBus')
+          return null;
+        if (n.layer === 1 && (n.category === 'MME' || n.category === 'DirectSound' || n.category === 'WASAPI')) {
+          const epHint = (n.subtitle || '').split('·')[0].trim();
+          const family = epHint.replace(/^(Voicemeeter\s+(In\s*\d+|Out\s*[AB]\d+|Input|AUX Input|VAIO3 Input))/i, 'Voicemeeter VAIO')
+            .replace(/^(CABLE\s+(In 16ch|Input|Output))/i, 'VB-Audio Virtual Cable')
+            .trim();
+          if (!family) return null;
+          return { key: `dg:1:${n.flow}:${family}`, layer: 1, title: family, sub: `${n.flow} APIs`, flow: n.flow };
+        }
+        if (n.layer === 2 && (n.category === 'EndpointRender' || n.category === 'EndpointCapture')) {
+          const drv = stripParens(n.title);
+          if (!drv || drv.length < 3) return null;
+          // Only group families that actually have multiple endpoints (single unique device stays ungrouped!)
+          return { key: `dg:2:${n.flow}:${drv}`, layer: 2, title: drv, sub: `${n.flow} Endpoints`, flow: n.flow };
+        }
+        if (n.layer === 4 && n.category === 'KSTopology') {
+          const hw = n.metrics?.HardwareId || '';
+          if (!hw) return null;
+          const shortHw = n.title.includes('Voicemeeter') ? 'Voicemeeter VAIO KS'
+            : (n.title.includes('CABLE') ? 'Virtual Cable KS' : hw.split('\\').pop());
+          return { key: `dg:4:${n.flow}:${hw}`, layer: 4, title: shortHw, sub: 'KS Topology Pins', flow: n.flow };
+        }
+        if ((n.layer === 5 && n.category === 'Driver') || (n.layer === 6 && n.category === 'Hardware')) {
+          const titleKey = (n.title || '').trim();
+          if (!titleKey) return null;
+          return { key: `dg:${n.layer}:${titleKey}`, layer: n.layer, title: titleKey, sub: n.layer === 5 ? 'Drivers' : 'Hardware / BT', flow: 'Bidirectional' };
+        }
+        return null;
+      };
+
+      const buckets = new Map();
+      const nodeToBucket = new Map();
+      for (const n of nodes) {
+        const spec = getGroupSpec(n);
+        if (!spec) continue;
+        if (!buckets.has(spec.key)) buckets.set(spec.key, { spec, items: [] });
+        buckets.get(spec.key).items.push(n);
+      }
+
+      const nextNodes = [];
+      const emittedKeys = new Set();
+      for (const n of nodes) {
+        const spec = getGroupSpec(n);
+        if (!spec) { nextNodes.push(n); continue; }
+        const b = buckets.get(spec.key);
+        if (!b || b.items.length <= 1) { nextNodes.push(n); continue; }
+        nodeToBucket.set(n.id, spec.key);
+        if (emittedKeys.has(spec.key)) continue;
+        emittedKeys.add(spec.key);
+
+        const items = b.items.sort((a, b2) => (b2.hasLiveAudio ? 1 : 0) - (a.hasLiveAudio ? 1 : 0) || (b2.isActiveSignal ? 1 : 0) - (a.isActiveSignal ? 1 : 0) || a.title.localeCompare(b2.title));
+        const anyLive = items.some(x => x.hasLiveAudio);
+        const anyActive = items.some(x => x.isActiveSignal);
+        const hasErr = items.some(x => x.healthLevel === 'error');
+        const hasWarn = items.some(x => x.healthLevel === 'warn');
+        const maxPeak = Math.max(0, ...items.map(x => x.peakLevel || 0));
+        const primary = items[0];
+        const badges = [...new Set(items.map(x => x.badge).filter(Boolean))].slice(0, 3).join(' · ');
+
+        nextNodes.push({
+          id: spec.key,
+          layer: spec.layer,
+          layerName: primary.layerName,
+          category: 'DeviceGroup',
+          flow: spec.flow,
+          title: spec.title,
+          subtitle: `${items.length} ${spec.sub}${badges ? ` · ${badges}` : ''}`,
+          badge: `${items.length}×`,
+          state: anyActive ? 'Active' : primary.state,
+          isActiveSignal: anyActive,
+          hasLiveAudio: anyLive,
+          peakLevel: maxPeak,
+          healthLevel: hasErr ? 'error' : (hasWarn ? 'warn' : ''),
+          healthIssues: items.flatMap(x => x.healthIssues || []).slice(0, 8),
+          refType: primary.refType,
+          refId: primary.refId,
+          _groupedItems: items,
+          metrics: { Group: spec.title, Count: String(items.length), Types: badges }
+        });
+      }
+
+      const remappedEdges = new Map();
+      for (const e of edges) {
+        const fid = nodeToBucket.get(e.fromId) || e.fromId;
+        const tid = nodeToBucket.get(e.toId) || e.toId;
+        if (fid === tid) continue;
+        const rk = `${fid}->${tid}|${e.kind}`;
+        if (!remappedEdges.has(rk)) {
+          remappedEdges.set(rk, { ...e, id: rk, fromId: fid, toId: tid });
+        } else {
+          const ex = remappedEdges.get(rk);
+          if (e.isActiveSignal) ex.isActiveSignal = true;
+          if (e.hasLiveAudio) ex.hasLiveAudio = true;
+          if (e.healthLevel === 'error' || (e.healthLevel === 'warn' && ex.healthLevel !== 'error'))
+            ex.healthLevel = e.healthLevel;
+          if (e.healthIssues?.length)
+            ex.healthIssues = [...new Set([...(ex.healthIssues || []), ...e.healthIssues])].slice(0, 8);
+        }
+      }
+      nodes = nextNodes;
+      edges = [...remappedEdges.values()];
+    }
+
     return { nodes, edges };
   }
 
@@ -1191,7 +1315,7 @@
     const selNodeObj = state.selectedNodeId ? nodes.find(x => x.id === state.selectedNodeId) : null;
     const selDigest = selNodeObj ? `${selNodeObj.subtitle}|${selNodeObj.metrics?.Muted}|${selNodeObj.metrics?.AllowExclusive}|${selNodeObj.metrics?.ExclusiveInUse}|${selNodeObj.metrics?.SysFx}|${selNodeObj.metrics?.IsDefaultDevice}|${selNodeObj.metrics?.IsDefaultComms}|${selNodeObj.badge}|${selNodeObj.healthLevel || ''}` : '';
     const multiSig = [...state.selectedMultiIds].sort().join(',');
-    const layoutSig = `${state.selectedNodeId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.hideSystemSounds}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
+    const layoutSig = `${state.selectedNodeId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
     if (state._lastMapSig === layoutSig && nodesLayer.children.length === nodes.length) {
       state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
       state._mapEdgesById = new Map(edges.map(x => [x.id, x]));
@@ -1289,9 +1413,9 @@
     sortLayerByNeighbors(5, adj.rev);
     sortLayerByNeighbors(6, adj.rev);
 
-    // Compute exact coordinates with generous horizontal gap for wires & floating edge labels
+    // Compute exact coordinates with generous horizontal gap for expanded cards, wires & floating edge labels
     state.nodePositions.clear();
-    const colWidth = 372;
+    const colWidth = 396;
     const nodeWidth = 268;
     const startX = 20;
     const startY = 114;
@@ -1305,11 +1429,12 @@
       for (const n of layers[l]) {
         if (prevFlow === 'Render' && n.flow === 'Capture') y += 22;
         prevFlow = n.flow;
-        const hasMeter = n.category === 'App' || n.category.startsWith('Endpoint') || n.category === 'RouterBus';
+        const hasMeter = n.category === 'App' || n.category.startsWith('Endpoint') || n.category === 'RouterBus' || n.category === 'Plugin';
         const hasApisLine = n.category === 'App' && n.metrics?.APIs;
-        const h = n.category === 'AppGroup'
-          ? (44 + (n._groupedApps?.length || 2) * 24)
-          : (hasApisLine ? 82 : (hasMeter ? 68 : 58));
+        let h;
+        if (n.category === 'AppGroup') h = 44 + (n._groupedApps?.length || 2) * 24;
+        else if (n.category === 'DeviceGroup') h = 46 + (n._groupedItems?.length || 2) * 23;
+        else h = hasApisLine ? 82 : (hasMeter ? 68 : 58);
         state.nodePositions.set(n.id, { x, y, w: nodeWidth, h });
         y += h + 18;
       }
@@ -1581,10 +1706,47 @@
         </div>`;
       }
 
+      if (n.category === 'DeviceGroup') {
+        const rowsHtml = (n._groupedItems || []).map(it => {
+          const dCls = it.healthLevel === 'error' ? 'error' : (it.hasLiveAudio ? 'live' : (it.healthLevel === 'warn' ? 'warn' : (it.isActiveSignal ? 'stream' : '')));
+          const shortName = it.title
+            .replace(/^Voicemeeter\s+/i, 'VM ')
+            .replace(/\s*\(VB-Audio [^)]+\)$/i, '')
+            .replace(/^Speaker\s*·\s*/i, '')
+            .replace(/^LineConnector\s*·\s*/i, '');
+          const metaTxt = it.category === 'KSTopology' ? (it.badge || '').replace(' KS parts', 'p')
+            : (it.metrics?.SR || it.metrics?.Version || it.badge || '');
+          const selCls = state.selectedGroupItemId === it.id ? 'row-active' : '';
+          return `<div class="dev-group-row ${selCls}" data-dg-ref-type="${esc(it.refType)}" data-dg-ref-id="${esc(it.refId)}" data-dg-node-id="${esc(it.id)}" data-tip="${esc(`${it.title}\n${it.subtitle}`)}">
+            <span class="dev-row-dot ${dCls}"></span>
+            <span class="dev-row-name">${esc(shortName)}</span>
+            <span class="dev-row-meta">${esc(metaTxt)}</span>
+          </div>`;
+        }).join('');
+        const portsHtml = state.snapshot?.plugins?.enabled
+          ? `<div class="port-handle in-port" data-port-node="${esc(n._groupedItems?.[0]?.id || n.id)}" data-port-dir="in" title="Drop plugin wire here (Input)"></div><div class="port-handle out-port" data-port-node="${esc(n._groupedItems?.[0]?.id || n.id)}" data-port-dir="out" title="Drag wire to a Plugin node"></div>`
+          : '';
+        return `<div class="node-card ${flowCls} ${offCls} ${sigCls} ${healthCls} ${isExpanded ? 'selected' : ''}"
+                     data-id="${esc(n.id)}"
+                     style="left:${pos.x}px;top:${pos.y}px;min-height:${pos.h}px">
+          ${portsHtml}
+          <div class="node-top">
+            ${healthDot}
+            <div class="node-title" title="${esc(n.title)}">${esc(n.title)}</div>
+            <div class="node-badge ${badgeCls}">${esc(n.badge)}</div>
+          </div>
+          <div class="dev-group-list">${rowsHtml}</div>
+        </div>`;
+      }
+
       const plugCls = n.category === 'Plugin' ? 'plugin-card' : '';
+      const wirePortsHtml = (state.snapshot?.plugins?.enabled && (n.category === 'Plugin' || n.category.startsWith('Endpoint') || n.category === 'RouterBus'))
+        ? `<div class="port-handle in-port" data-port-node="${esc(n.id)}" data-port-dir="in" title="${n.category === 'Plugin' ? 'Plugin Input — drag or drop wire here' : 'Drop Plugin Output here'}"></div><div class="port-handle out-port" data-port-node="${esc(n.id)}" data-port-dir="out" title="${n.category === 'Plugin' ? 'Drag wire from Plugin Output to target node' : 'Drag wire to a Plugin Input'}"></div>`
+        : '';
       return `<div class="node-card ${flowCls} ${offCls} ${sigCls} ${expCls} ${multiCls} ${healthCls} ${plugCls}"
                    data-id="${esc(n.id)}"
                    style="left:${pos.x}px;top:${pos.y}px;height:${pos.h}px">
+        ${wirePortsHtml}
         <div class="node-top">
           ${healthDot}
           <div class="node-title" title="${esc(n.title)}">${esc(n.title)}</div>
@@ -1598,6 +1760,34 @@
         ${isExpanded ? buildExpandedDetailsHtml(n) : ''}
       </div>`;
     }).join('');
+
+    // FIX 2: Measure actual rendered heights (especially selected-expanded & grouped cards)
+    // and push every node below down so ZERO cards ever overlap or hide behind an expanded node!
+    const elMap = new Map();
+    for (const el of nodesLayer.children) {
+      if (el.dataset?.id) elMap.set(el.dataset.id, el);
+    }
+    let reflowedMaxH = maxH;
+    for (let l = 0; l < 7; l++) {
+      let cursorY = startY;
+      let prevFlow = null;
+      for (const n of layers[l]) {
+        if (prevFlow === 'Render' && n.flow === 'Capture') cursorY += 22;
+        prevFlow = n.flow;
+        const pos = state.nodePositions.get(n.id);
+        const el = elMap.get(n.id);
+        if (!pos) continue;
+        const actualH = el && el.offsetHeight > 0 ? Math.max(pos.h, el.offsetHeight) : pos.h;
+        if (pos.y !== cursorY) {
+          pos.y = cursorY;
+          if (el) el.style.top = `${cursorY}px`;
+        }
+        pos.h = actualH;
+        cursorY += actualH + 18;
+      }
+      if (cursorY + 40 > reflowedMaxH) reflowedMaxH = cursorY + 40;
+    }
+    maxH = reflowedMaxH;
 
     // Compute distributed left/right port Y coordinates so multi-wire connections never overlap
     const leftGroups = new Map();
@@ -1777,10 +1967,113 @@
   }
 
   // Delegated events on nodesLayer & wireHitSvg (registered once, never re-allocated on 1.5s poll ticks)
+  let hoverDelayTimer = null;
+  let wireDragState = null;
+
+  function clearWireDragPreview() {
+    wireLabelsSvg.querySelector('.wire-drag-preview')?.remove();
+    nodesLayer.classList.remove('wiring-active');
+    nodesLayer.querySelectorAll('.drop-ready').forEach(el => el.classList.remove('drop-ready'));
+    wireDragState = null;
+  }
+
+  function clientToWorld(cx, cy) {
+    const rect = mapViewport.getBoundingClientRect();
+    return {
+      x: (cx - rect.left - state.panX) / state.zoom,
+      y: (cy - rect.top - state.panY) / state.zoom
+    };
+  }
+
   nodesLayer.addEventListener('mousedown', (ev) => {
+    const portEl = ev.target.closest('.port-handle');
+    if (portEl) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const fromNodeId = portEl.dataset.portNode;
+      const fromDir = portEl.dataset.portDir; // 'out' or 'in'
+      const cardEl = portEl.closest('.node-card');
+      const cardId = cardEl?.dataset.id || fromNodeId;
+      const pos = state.nodePositions.get(cardId);
+      const startX = pos ? (fromDir === 'out' ? pos.x + pos.w : pos.x) : 0;
+      const startY = pos ? (pos.y + pos.h / 2) : 0;
+      wireDragState = { fromNodeId, fromDir, cardId, startX, startY };
+      nodesLayer.classList.add('wiring-active');
+
+      let prev = wireLabelsSvg.querySelector('.wire-drag-preview');
+      if (!prev) {
+        prev = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        prev.setAttribute('class', 'wire-drag-preview');
+        wireLabelsSvg.appendChild(prev);
+      }
+      prev.setAttribute('d', `M ${startX} ${startY} L ${startX} ${startY}`);
+      return;
+    }
+
     if (ev.target.type === 'range' || ev.target.tagName === 'SELECT') {
       ev.stopPropagation();
       if (ev.target.type === 'range') state.isDraggingSlider = true;
+    }
+  });
+
+  window.addEventListener('mousemove', (ev) => {
+    if (!wireDragState) return;
+    const pt = clientToWorld(ev.clientX, ev.clientY);
+    const dx = Math.max(40, Math.abs(pt.x - wireDragState.startX) * 0.45);
+    const dir = wireDragState.fromDir === 'out' ? 1 : -1;
+    const d = `M ${wireDragState.startX} ${wireDragState.startY} C ${wireDragState.startX + dir * dx} ${wireDragState.startY}, ${pt.x - dir * dx} ${pt.y}, ${pt.x} ${pt.y}`;
+    wireLabelsSvg.querySelector('.wire-drag-preview')?.setAttribute('d', d);
+
+    nodesLayer.querySelectorAll('.drop-ready').forEach(el => el.classList.remove('drop-ready'));
+    const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('.node-card');
+    if (under && under.dataset.id !== wireDragState.cardId) {
+      under.classList.add('drop-ready');
+    }
+  });
+
+  window.addEventListener('mouseup', (ev) => {
+    if (!wireDragState) return;
+    const drag = wireDragState;
+    const dropCard = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('.node-card');
+    const dropPort = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('.port-handle');
+    clearWireDragPreview();
+    if (!dropCard || dropCard.dataset.id === drag.cardId) return;
+
+    const targetNodeId = dropPort?.dataset.portNode
+      || state._mapNodesById?.get(dropCard.dataset.id)?._groupedItems?.[0]?.id
+      || dropCard.dataset.id;
+
+    const fromIsPlugin = drag.fromNodeId.startsWith('plugin:');
+    const toIsPlugin = targetNodeId.startsWith('plugin:');
+    if (!fromIsPlugin && !toIsPlugin) {
+      showToast('Connect at least one end to a Plugin node (enable via Plugins button).', true);
+      return;
+    }
+
+    const pluginList = state.snapshot?.plugins?.nodes || [];
+    if (fromIsPlugin && drag.fromDir === 'out') {
+      const pn = pluginList.find(x => `plugin:${x.id}` === drag.fromNodeId);
+      if (pn) {
+        postCmd('updatePluginNode', { ...pn, outputTargetId: targetNodeId });
+        showToast(`Wired ${pn.name} → target`);
+      }
+    } else if (fromIsPlugin && drag.fromDir === 'in') {
+      const pn = pluginList.find(x => `plugin:${x.id}` === drag.fromNodeId);
+      if (pn) {
+        postCmd('updatePluginNode', { ...pn, inputSourceId: targetNodeId });
+        showToast(`Wired source → ${pn.name}`);
+      }
+    } else if (toIsPlugin) {
+      const pn = pluginList.find(x => `plugin:${x.id}` === targetNodeId);
+      if (pn) {
+        if (drag.fromDir === 'out') {
+          postCmd('updatePluginNode', { ...pn, inputSourceId: drag.fromNodeId });
+          showToast(`Wired source → ${pn.name}`);
+        } else {
+          postCmd('updatePluginNode', { ...pn, outputTargetId: drag.fromNodeId });
+          showToast(`Wired ${pn.name} → target`);
+        }
+      }
     }
   });
   nodesLayer.addEventListener('input', (ev) => {
@@ -1857,6 +2150,19 @@
       return;
     }
 
+    const dgRow = ev.target.closest('.dev-group-row');
+    if (dgRow) {
+      ev.stopPropagation();
+      state.selectedGroupItemId = dgRow.dataset.dgNodeId;
+      nodesLayer.querySelectorAll('.dev-group-row.row-active').forEach(r => r.classList.remove('row-active'));
+      dgRow.classList.add('row-active');
+      const rType = dgRow.dataset.dgRefType;
+      const rId = dgRow.dataset.dgRefId;
+      const origNode = state.snapshot?.graph?.nodes?.find(x => x.id === dgRow.dataset.dgNodeId) || null;
+      inspectReference(rType, rId, origNode);
+      return;
+    }
+
     const stackRow = ev.target.closest('.app-stack-row');
     if (stackRow) {
       ev.stopPropagation();
@@ -1901,35 +2207,28 @@
     }
     renderRoutingMap();
   });
+  // FIX 1: 1-second hover delay before highlighting connected chains (eliminates flashing & headache)
   nodesLayer.addEventListener('mouseover', (ev) => {
-    const stackRow = ev.target.closest('.app-stack-row');
-    if (stackRow) {
-      ev.stopPropagation();
-      const sKey = stackRow.dataset.stackSess;
-      inspectReference('Session', sKey);
-      return;
-    }
-
+    if (wireDragState) return;
     const el = ev.target.closest('.node-card');
     if (!el) return;
     const id = el.dataset.id;
-    if (state.hoverNodeId !== id) {
-      state.hoverNodeId = id;
-      updateHighlightClasses(state._mapAdj);
-    }
+    if (state.hoverNodeId === id) return;
+    clearTimeout(hoverDelayTimer);
+    hoverDelayTimer = setTimeout(() => {
+      if (state.hoverNodeId !== id && !wireDragState) {
+        state.hoverNodeId = id;
+        updateHighlightClasses(state._mapAdj);
+      }
+    }, 1000);
   });
   nodesLayer.addEventListener('mouseout', (ev) => {
-    const stackRow = ev.target.closest('.app-stack-row');
-    if (stackRow) {
-      ev.stopPropagation();
-      const sKey = stackRow.dataset.stackSess;
-      inspectReference('Session', sKey);
-      return;
-    }
-
     const el = ev.target.closest('.node-card');
     if (!el) return;
     const nextEl = ev.relatedTarget?.closest?.('.node-card');
+    if (nextEl === el) return;
+    clearTimeout(hoverDelayTimer);
+    hoverDelayTimer = null;
     if (!nextEl && state.hoverNodeId !== null) {
       state.hoverNodeId = null;
       updateHighlightClasses(state._mapAdj);

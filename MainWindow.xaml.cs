@@ -403,6 +403,7 @@ public partial class MainWindow : Window
                             if (sd.TryGetProperty("hideSelf", out var v)) s.HideSelf = v.GetBoolean();
                             if (sd.TryGetProperty("hideSystemSounds", out v)) s.HideSystemSounds = v.GetBoolean();
                             if (sd.TryGetProperty("groupByApp", out v)) s.GroupByApp = v.GetBoolean();
+                            if (sd.TryGetProperty("groupDevices", out v)) s.GroupDevices = v.GetBoolean();
                             if (sd.TryGetProperty("groupApps", out v)) s.GroupApps = v.GetBoolean();
                             if (sd.TryGetProperty("showOffline", out v)) s.ShowOffline = v.GetBoolean();
                             if (sd.TryGetProperty("showLegacyMap", out v)) s.ShowLegacyMap = v.GetBoolean();

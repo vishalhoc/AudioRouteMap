@@ -27,6 +27,7 @@ public sealed class AppSettings
     public bool HideSelf { get; set; } = true;
     public bool HideSystemSounds { get; set; } = true;
     public bool GroupByApp { get; set; } = true;
+    public bool GroupDevices { get; set; } = true;
     public bool GroupApps { get; set; }
     public bool ShowOffline { get; set; }
     public bool ShowLegacyMap { get; set; } = true;
