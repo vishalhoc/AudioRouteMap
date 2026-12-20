@@ -163,3 +163,21 @@ internal interface ISpatialAudioClient
     [PreserveSig]
     int IsSpatialAudioStreamAvailable(ref Guid streamUuid, IntPtr auxiliaryInfo);
 }
+
+[ComImport, Guid("85401FD4-6DE4-4B9D-9869-2D6753A82F3C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioAutoGainControl
+{
+    [PreserveSig]
+    int GetEnabled([MarshalAs(UnmanagedType.Bool)] out bool pbEnabled);
+    [PreserveSig]
+    int SetEnabled([MarshalAs(UnmanagedType.Bool)] bool bEnable, ref Guid pguidEventContext);
+}
+
+[ComImport, Guid("7D8B1437-DD53-4350-9C1B-1EE2890BD938"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioLoudness
+{
+    [PreserveSig]
+    int GetEnabled([MarshalAs(UnmanagedType.Bool)] out bool pbEnabled);
+    [PreserveSig]
+    int SetEnabled([MarshalAs(UnmanagedType.Bool)] bool bEnable, ref Guid pguidEventContext);
+}

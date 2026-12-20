@@ -23,6 +23,13 @@
   - Automatically flags **Sample Rate mismatches** (real `Mix SR ≠ Device SR`, VB-Audio internal SR vs. endpoints, Voicemeeter cross-path, Virtual Cable), **bit-depth truncation**, **channel downmix**, **muted active endpoints/buses/strips**, **`Ex.C` while `Ex.A` is OFF**, **Windows 11 Voice Clarity / Offload / Composite APOs**, **driver problem codes**, and **active driver idle sleep > 0s**.
   - **1-click `Fix`** button beside `Locate` on every auto-fixable issue plus **`Fix All Auto-Fixable`**.
 
+- **Raw Mic Mode (Bypass All Mic Effects)**
+  - One-click bypass per mic or across all active mics: sets `Disable_SysFx = 1` (bypasses Windows 11 Voice Clarity `VocaEffectPack` & APOs), turns **Communications Ducking OFF**, enables **Exclusive Mode Bypass Prep** (`Ex.A + Priority`), and disables hardware KS **`IAudioAutoGainControl` (AGC)** and **`IAudioLoudness`** whenever exposed by the driver.
+
+- **Per-App Output & Input Routing + System Tray Quick Mixer**
+  - Switch any running app's **Output** and **Input (Mic)** device directly inside its **Routing Map node**, **Session Inspector**, or the new **System Tray Quick Mixer** popup (verified on Windows 11 Build `26300` via `IAudioPolicyConfigFactory`).
+  - Left-click the tray icon anytime for a sleek dark floating mixer showing **all active audio apps** with live gradient peak meters, volume sliders, mute toggles, per-app Output/Input dropdowns, **Master Out/Mic** controls, **Raw Mic**, and **Reset to System Default**.
+
 - **Multi-Node Selection & Bulk Endpoint Configurator**
   - `Ctrl+Click` / `Shift+Click` nodes to align **Sample Rate / Bit Depth**, **Engine Period (ms)**, **Exclusive Mode**, **SysFx / APO bypass**, **Mute**, **OEM Reset**, and **VB-Audio internal SR** across multiple devices at once.
 
@@ -44,8 +51,8 @@
 
 Download either build from the [**Releases**](../../releases) page:
 
-- **`AudioRouteMap-v1.0.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
-- **`AudioRouteMap-v1.0.0-win-x64-self-contained.zip`** — Standalone (~70 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
+- **`AudioRouteMap-v1.1.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
+- **`AudioRouteMap-v1.1.0-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
 
 > **Note:** Click **Run as Admin** inside the app when editing protected `HKLM` settings (MMCSS, VB-Audio registry, Driver `PowerSettings`).
 

@@ -1325,3 +1325,41 @@ button[data-tip], .ctrl-btn[data-tip], .tab[data-tip], .pill[data-tip] { cursor:
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(35, 48, 70, 0.65);
 }
+.node-route-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 3px 5px;
+  align-items: center;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.18);
+}
+.node-route-lbl {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.node-route-lbl.out { color: var(--render); }
+.node-route-lbl.in { color: var(--capture); }
+.node-route-sel {
+  width: 100%;
+  background: #080d16;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 10px;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.node-route-sel:hover { border-color: var(--border-bright); }
+.raw-mic-btn {
+  width: 100%;
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.6);
+  color: #a7f3d0;
+  font-weight: 600;
+}
+.raw-mic-btn:hover { background: rgba(52, 211, 153, 0.28); }

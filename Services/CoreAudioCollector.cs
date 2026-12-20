@@ -810,6 +810,8 @@ internal sealed class CoreAudioCollector
                             ChannelVolumes = chVols,
                             PeakLevel = peak,
                             HasSessionMeter = hasSessionMeter,
+                            PersistedOutputEndpointId = pid > 0 ? AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eRender) : "",
+                            PersistedInputEndpointId = pid > 0 ? AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eCapture) : "",
                             DetectedAudioApis = detectedApis,
                             LoadedAudioModules = loadedMods
                         });
@@ -878,6 +880,10 @@ internal sealed class CoreAudioCollector
                 .Distinct()
                 .ToList();
             info.KsNodeSummary = subunitNames.Count > 0 ? string.Join(" -> ", subunitNames) : "Direct KS Bridge";
+            var agcNode = info.Nodes.FirstOrDefault(n => n.HardwareAgcEnabled.HasValue);
+            if (agcNode != null) ep.MicAgcEnabled = agcNode.HardwareAgcEnabled;
+            var loudNode = info.Nodes.FirstOrDefault(n => n.HardwareLoudnessEnabled.HasValue);
+            if (loudNode != null) ep.MicLoudnessEnabled = loudNode.HardwareLoudnessEnabled;
         }
         catch { }
         finally { Marshal.ReleaseComObject(obj); }
@@ -983,6 +989,32 @@ internal sealed class CoreAudioCollector
                                             node.HardwareMuted = muted;
                                     }
                                     finally { Marshal.ReleaseComObject(mObj); }
+                                }
+                            }
+                            else if (ifaceName == "IAudioAutoGainControl")
+                            {
+                                var agcIid = iid;
+                                if (part.Activate(CLSCTX_ALL, ref agcIid, out var agcObj) == 0 && agcObj is IAudioAutoGainControl agc)
+                                {
+                                    try
+                                    {
+                                        if (agc.GetEnabled(out bool enabled) == 0)
+                                            node.HardwareAgcEnabled = enabled;
+                                    }
+                                    finally { Marshal.ReleaseComObject(agcObj); }
+                                }
+                            }
+                            else if (ifaceName == "IAudioLoudness")
+                            {
+                                var loudIid = iid;
+                                if (part.Activate(CLSCTX_ALL, ref loudIid, out var loudObj) == 0 && loudObj is IAudioLoudness loud)
+                                {
+                                    try
+                                    {
+                                        if (loud.GetEnabled(out bool enabled) == 0)
+                                            node.HardwareLoudnessEnabled = enabled;
+                                    }
+                                    finally { Marshal.ReleaseComObject(loudObj); }
                                 }
                             }
                         }

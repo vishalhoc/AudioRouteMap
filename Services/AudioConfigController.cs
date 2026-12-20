@@ -403,6 +403,214 @@ internal sealed class AudioConfigController
         return SystemAudioConfigService.SetDriverPowerIdle(classSubKey, idleSeconds);
     }
 
+    public (bool ok, string message) SetAppAudioEndpoint(uint pid, string flow, string endpointId)
+    {
+        var dataFlow = flow.Equals("Capture", StringComparison.OrdinalIgnoreCase)
+            ? EDataFlow.eCapture
+            : EDataFlow.eRender;
+        return AudioPolicyConfigClient.SetPersistedEndpoint(pid, dataFlow, endpointId ?? "");
+    }
+
+    public (bool ok, string message) SetMicAgcEnabled(string endpointId, bool enabled)
+    {
+        return SetCaptureTopologyToggle(endpointId, new Guid("85401FD4-6DE4-4B9D-9869-2D6753A82F3C"), "AGC", enabled);
+    }
+
+    public (bool ok, string message) SetMicLoudnessEnabled(string endpointId, bool enabled)
+    {
+        return SetCaptureTopologyToggle(endpointId, new Guid("7D8B1437-DD53-4350-9C1B-1EE2890BD938"), "Loudness", enabled);
+    }
+
+    public (bool ok, string message) BypassAllMicEffects(string endpointId)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid microphone endpoint ID.");
+
+        var steps = new List<string>();
+        bool anyOk = false;
+
+        // 1. Disable Windows SysFx / Voice Clarity (VocaEffectPack) / APOs
+        var rFx = SetSysFxEnabled(endpointId, false);
+        steps.Add(rFx.ok ? "SysFx/Voice Clarity: OFF" : $"SysFx: failed ({rFx.message})");
+        if (rFx.ok) anyOk = true;
+
+        // 2. Enable Exclusive Mode + Priority (allows apps to bypass audiodg.exe capture mixer & SRC)
+        var rEx = SetExclusiveMode(endpointId, true, true);
+        steps.Add(rEx.ok ? "Excl Bypass: Ready" : $"Excl: failed ({rEx.message})");
+        if (rEx.ok) anyOk = true;
+
+        // 3. Disable Windows Communications Ducking
+        var rDuck = SystemAudioConfigService.SetDucking(3);
+        steps.Add(rDuck.ok ? "Ducking: OFF" : $"Ducking: failed");
+
+        // 4. Disable Hardware KS Auto-Gain Control (AGC) if exposed by mic topology
+        var rAgc = SetMicAgcEnabled(endpointId, false);
+        if (rAgc.ok)
+        {
+            steps.Add("HW AGC: OFF");
+            anyOk = true;
+        }
+        else if (rAgc.message.Contains("not exposed", StringComparison.OrdinalIgnoreCase))
+        {
+            steps.Add("HW AGC: N/A");
+        }
+        else
+        {
+            steps.Add($"HW AGC: {rAgc.message}");
+        }
+
+        // 5. Disable Hardware KS Loudness if exposed
+        var rLoud = SetMicLoudnessEnabled(endpointId, false);
+        if (rLoud.ok)
+        {
+            steps.Add("HW Loudness: OFF");
+            anyOk = true;
+        }
+
+        return (anyOk, "Raw Mic Mode applied — " + string.Join(" · ", steps));
+    }
+
+    public (bool ok, string message) BypassAllActiveMics()
+    {
+        var micIds = new List<string>();
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            if (enumerator.EnumAudioEndpoints(EDataFlow.eCapture, 1 /* ACTIVE */, out var col) == 0 && col != null)
+            {
+                try
+                {
+                    col.GetCount(out uint count);
+                    for (uint i = 0; i < count; i++)
+                    {
+                        if (col.Item(i, out var dev) == 0 && dev != null)
+                        {
+                            try
+                            {
+                                if (dev.GetId(out string id) == 0 && !string.IsNullOrWhiteSpace(id))
+                                    micIds.Add(id);
+                            }
+                            finally { Marshal.ReleaseComObject(dev); }
+                        }
+                    }
+                }
+                finally { Marshal.ReleaseComObject(col); }
+            }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+
+        if (micIds.Count == 0)
+            return (false, "No active capture (microphone) endpoints found.");
+
+        int okCount = 0;
+        foreach (var id in micIds)
+        {
+            if (BypassAllMicEffects(id).ok) okCount++;
+        }
+        return (okCount > 0, $"Raw Mic Mode (Bypass FX/AGC/Ducking/Excl) applied to {okCount}/{micIds.Count} active microphone(s).");
+    }
+
+    private static (bool ok, string message) SetCaptureTopologyToggle(string endpointId, Guid targetIid, string label, bool enabled)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid endpoint ID.");
+
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                return (false, "Endpoint not found.");
+            try
+            {
+                var topoIid = AudioConstants.IID_IDeviceTopology;
+                if (dev.Activate(ref topoIid, CLSCTX_ALL, IntPtr.Zero, out var topoObj) != 0 || topoObj is not IDeviceTopology epTopo)
+                    return (false, $"{label} topology unavailable.");
+                try
+                {
+                    if (epTopo.GetConnector(0, out var epConn) != 0 || epConn == null)
+                        return (false, $"{label} connector not found.");
+                    try
+                    {
+                        if (epConn.GetConnectedTo(out var targetConn) != 0 || targetConn is not IPart startPart)
+                            return (false, $"{label} is not exposed by this driver.");
+                        try
+                        {
+                            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            int changed = WalkAndSetToggle(startPart, targetIid, enabled, visited, 0);
+                            if (changed > 0)
+                                return (true, $"Hardware {label} set to {(enabled ? "ON" : "OFF")} ({changed} subunit{(changed == 1 ? "" : "s")}).");
+                            return (false, $"{label} control is not exposed by this driver.");
+                        }
+                        finally { Marshal.ReleaseComObject(targetConn); }
+                    }
+                    finally { Marshal.ReleaseComObject(epConn); }
+                }
+                finally { Marshal.ReleaseComObject(topoObj); }
+            }
+            finally { Marshal.ReleaseComObject(dev); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
+
+    private static int WalkAndSetToggle(IPart part, Guid targetIid, bool enabled, HashSet<string> visited, int depth)
+    {
+        if (depth > 24 || visited.Count > 64) return 0;
+        part.GetGlobalId(out string gid);
+        if (string.IsNullOrWhiteSpace(gid) || !visited.Add(gid)) return 0;
+
+        int countChanged = 0;
+        var iidCopy = targetIid;
+        if (part.Activate(CLSCTX_ALL, ref iidCopy, out var obj) == 0 && obj != null)
+        {
+            try
+            {
+                Guid ctx = Guid.Empty;
+                if (obj is IAudioAutoGainControl agc && agc.SetEnabled(enabled, ref ctx) == 0)
+                    countChanged++;
+                else if (obj is IAudioLoudness loud && loud.SetEnabled(enabled, ref ctx) == 0)
+                    countChanged++;
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        }
+
+        // Traverse both incoming & outgoing parts
+        int WalkList(int hr, IPartsList? list)
+        {
+            if (hr != 0 || list == null) return 0;
+            int sum = 0;
+            try
+            {
+                list.GetCount(out uint c);
+                for (uint i = 0; i < c; i++)
+                {
+                    if (list.GetPart(i, out var child) == 0 && child != null)
+                    {
+                        try { sum += WalkAndSetToggle(child, targetIid, enabled, visited, depth + 1); }
+                        finally { Marshal.ReleaseComObject(child); }
+                    }
+                }
+            }
+            finally { Marshal.ReleaseComObject(list); }
+            return sum;
+        }
+
+        countChanged += WalkList(part.EnumPartsIncoming(out var inL), inL);
+        countChanged += WalkList(part.EnumPartsOutgoing(out var outL), outL);
+
+        if (part is IConnector conn && conn.GetType(out var ct) == 0 && ct == ConnectorType.SoftwareIo &&
+            conn.IsConnected(out bool isC) == 0 && isC &&
+            conn.GetDeviceIdConnectedTo(out string cDev) == 0 &&
+            !string.IsNullOrWhiteSpace(cDev) &&
+            !cDev.StartsWith(@"SWD\MMDEVAPI", StringComparison.OrdinalIgnoreCase) &&
+            conn.GetConnectedTo(out var nextConn) == 0 && nextConn is IPart nextPart)
+        {
+            try { countChanged += WalkAndSetToggle(nextPart, targetIid, enabled, visited, depth + 1); }
+            finally { Marshal.ReleaseComObject(nextConn); }
+        }
+
+        return countChanged;
+    }
+
     public (bool ok, string message) BulkConfigureEndpoints(
         List<string> endpointIds,
         uint? sampleRate,

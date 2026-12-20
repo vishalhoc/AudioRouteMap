@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,7 +9,11 @@ using AudioRouteMap.Models;
 using AudioRouteMap.Native;
 using AudioRouteMap.Services;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+using Drawing = System.Drawing;
+using SaveFileDialog = Microsoft.Win32.SaveFileDialog;
+using MessageBox = System.Windows.MessageBox;
+using Application = System.Windows.Application;
 
 namespace AudioRouteMap;
 
@@ -31,13 +36,19 @@ public partial class MainWindow : Window
     private bool _autoRefresh = true;
     private bool _webReady;
     private int _pollCounter;
+    private Forms.NotifyIcon? _trayIcon;
+    private TrayMixerWindow? _trayMixer;
+    private bool _minimizeToTray = true;
+    private bool _allowClose;
 
     public MainWindow()
     {
         InitializeComponent();
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
+        Closing += OnClosing;
         Closed += OnClosed;
+        InitSystemTray();
 
         _pollTimer = new DispatcherTimer
         {
@@ -269,7 +280,7 @@ public partial class MainWindow : Window
                         actionRes = await Task.Run(() => _config.SetDriverPowerIdle(classSubKey, idleSec));
                         break;
                     }
-                case "bulkConfigureEndpoints":
+                    case "bulkConfigureEndpoints":
                     {
                         var ids = new List<string>();
                         if (root.TryGetProperty("endpointIds", out var arr) && arr.ValueKind == JsonValueKind.Array)
@@ -291,6 +302,42 @@ public partial class MainWindow : Window
                         actionRes = await Task.Run(() => _config.BulkConfigureEndpoints(ids, sr, bits, ch, isFloat, periodMs, allowEx, prioEx, sysFx, mute, resetFmt));
                         break;
                     }
+                case "setAppEndpoint":
+                    {
+                        uint pid = GetUInt(root, "pid");
+                        string flow = GetStr(root, "flow", "Render");
+                        string epId = GetStr(root, "endpointId", "");
+                        actionRes = await Task.Run(() => _config.SetAppAudioEndpoint(pid, flow, epId));
+                        break;
+                    }
+                case "bypassAllMicEffects":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        actionRes = await Task.Run(() => _config.BypassAllMicEffects(epId));
+                        break;
+                    }
+                case "bypassAllActiveMics":
+                    {
+                        actionRes = await Task.Run(() => _config.BypassAllActiveMics());
+                        break;
+                    }
+                case "setMicAgc":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        bool enabled = GetOptBool(root, "enabled") ?? false;
+                        actionRes = await Task.Run(() => _config.SetMicAgcEnabled(epId, enabled));
+                        break;
+                    }
+                case "setMicLoudness":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        bool enabled = GetOptBool(root, "enabled") ?? false;
+                        actionRes = await Task.Run(() => _config.SetMicLoudnessEnabled(epId, enabled));
+                        break;
+                    }
+                case "openTrayMixer":
+                    Dispatcher.Invoke(() => ToggleTrayMixer());
+                    return;
             }
 
             if (actionRes.HasValue)
@@ -305,8 +352,8 @@ public partial class MainWindow : Window
                     WebView.CoreWebView2.PostWebMessageAsJson(resJson);
                 if (cmd != "restartAsAdmin" && actionRes.Value.ok)
                 {
-                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints";
-                    bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints";
+                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness";
+                    bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }
             }
@@ -426,10 +473,115 @@ public partial class MainWindow : Window
         };
     }
 
+    private void InitSystemTray()
+    {
+        try
+        {
+            Drawing.Icon? icon = null;
+            var res = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/app.ico"));
+            if (res?.Stream != null)
+            {
+                icon = new Drawing.Icon(res.Stream);
+            }
+
+            var menu = new Forms.ContextMenuStrip();
+            var openItem = new Forms.ToolStripMenuItem("Open Audio Route Map");
+            openItem.Click += (_, _) => ShowMainWindow();
+
+            var mixerItem = new Forms.ToolStripMenuItem("Quick Mixer (Active Apps)");
+            mixerItem.Font = new Drawing.Font(mixerItem.Font, Drawing.FontStyle.Bold);
+            mixerItem.Click += (_, _) => Dispatcher.Invoke(() => ToggleTrayMixer());
+
+            var rawMicItem = new Forms.ToolStripMenuItem("Bypass All Active Mics (Raw Mic)");
+            rawMicItem.Click += async (_, _) =>
+            {
+                var r = await Task.Run(() => _config.BypassAllActiveMics());
+                _trayIcon?.ShowBalloonTip(2800, "Raw Mic Mode", r.message, r.ok ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+                await RefreshAndPushAsync(full: true, clearCaches: true);
+            };
+
+            var minCloseItem = new Forms.ToolStripMenuItem("Minimize to Tray on Close")
+            {
+                Checked = _minimizeToTray,
+                CheckOnClick = true
+            };
+            minCloseItem.CheckedChanged += (_, _) => _minimizeToTray = minCloseItem.Checked;
+
+            var exitItem = new Forms.ToolStripMenuItem("Exit Audio Route Map");
+            exitItem.Click += (_, _) =>
+            {
+                _allowClose = true;
+                _trayMixer?.Close();
+                if (_trayIcon != null) _trayIcon.Visible = false;
+                Close();
+                Application.Current.Shutdown();
+            };
+
+            menu.Items.Add(mixerItem);
+            menu.Items.Add(openItem);
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add(rawMicItem);
+            menu.Items.Add(minCloseItem);
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add(exitItem);
+
+            _trayIcon = new Forms.NotifyIcon
+            {
+                Icon = icon ?? Drawing.SystemIcons.Application,
+                Text = "Windows Audio Route Map — Click for Quick Mixer",
+                ContextMenuStrip = menu,
+                Visible = true
+            };
+            _trayIcon.MouseClick += (_, e) =>
+            {
+                if (e.Button == Forms.MouseButtons.Left)
+                    Dispatcher.Invoke(() => ToggleTrayMixer());
+            };
+            _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(() => ShowMainWindow());
+        }
+        catch { }
+    }
+
+    private void ToggleTrayMixer()
+    {
+        if (_trayMixer == null)
+        {
+            _trayMixer = new TrayMixerWindow(_coordinator, _config, ShowMainWindow);
+        }
+        _trayMixer.ToggleNearTray();
+    }
+
+    private void ShowMainWindow()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        });
+    }
+
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (!_allowClose && _minimizeToTray && _trayIcon != null)
+        {
+            e.Cancel = true;
+            Hide();
+            _trayIcon.ShowBalloonTip(1600, "Windows Audio Route Map", "Running in system tray. Left-click the tray icon for Quick Mixer.", Forms.ToolTipIcon.Info);
+        }
+    }
+
     private void OnClosed(object? sender, EventArgs e)
     {
         _webReady = false;
         _pollTimer.Stop();
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+        _trayMixer?.Close();
         VoicemeeterClient.Instance.Dispose();
     }
 }

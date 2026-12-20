@@ -119,6 +119,8 @@ public sealed class AudioEndpointInfo
 
     public bool? SupportsEventDriven { get; set; }
     public bool? DisableSysFx { get; set; }
+    public bool? MicAgcEnabled { get; set; }
+    public bool? MicLoudnessEnabled { get; set; }
     public bool HasStandardApos { get; set; }
     public bool HasCompositeApos { get; set; }
     public bool HasOffloadApos { get; set; }
@@ -321,6 +323,8 @@ public sealed class TopologyNodeInfo
     public string TopologyDeviceId { get; set; } = "";
     public float? HardwareVolumeDb { get; set; }
     public bool? HardwareMuted { get; set; }
+    public bool? HardwareAgcEnabled { get; set; }
+    public bool? HardwareLoudnessEnabled { get; set; }
 }
 
 public sealed class TopologyEdgeInfo
@@ -363,6 +367,8 @@ public sealed class AudioSessionInfo
     public List<float> ChannelVolumes { get; set; } = new();
     public float PeakLevel { get; set; }
     public bool HasSessionMeter { get; set; }
+    public string PersistedOutputEndpointId { get; set; } = "";
+    public string PersistedInputEndpointId { get; set; } = "";
     public List<string> DetectedAudioApis { get; set; } = new();
     public List<string> LoadedAudioModules { get; set; } = new();
 }

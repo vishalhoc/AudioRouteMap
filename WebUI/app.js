@@ -84,6 +84,7 @@
   const inspBody = document.getElementById('inspBody');
   const dirtyBanner = document.getElementById('dirtyBanner');
   const discardDirtyBtn = document.getElementById('discardDirtyBtn');
+  const trayMixerBtn = document.getElementById('trayMixerBtn');
   const osTuningBtn = document.getElementById('osTuningBtn');
   const healthIssuesBtn = document.getElementById('healthIssuesBtn');
   const multiSelectBar = document.getElementById('multiSelectBar');
@@ -201,6 +202,7 @@
     updateMultiSelectBar();
     renderRoutingMap();
   });
+  trayMixerBtn?.addEventListener('click', () => postCmd('openTrayMixer'));
   osTuningBtn?.addEventListener('click', () => inspectOsTuning());
   healthIssuesBtn?.addEventListener('click', () => inspectHealthReport());
   window.addEventListener('mouseup', () => {
@@ -1283,10 +1285,27 @@
         const sess = s.sessions.find(x => x.key === n.refId);
         if (sess) {
           const volPct = Math.round(sess.volumeScalar * 100);
+          const outEps = s.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Render');
+          const inEps = s.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Capture');
+          const curOut = sess.persistedOutputEndpointId || '';
+          const curIn = sess.persistedInputEndpointId || '';
           controlsHtml = `<div class="node-quick-controls">
             <input type="range" class="ctrl-slider" data-q-sess-vol="${esc(sess.key)}" min="0" max="100" value="${volPct}" data-tip="Adjust app session volume" />
             <span class="q-val" data-q-val-for="sess:${esc(sess.key)}">${volPct}%</span>
             <button type="button" class="mini-btn ${sess.isMuted ? 'danger active' : ''}" data-q-sess-mute="${esc(sess.key)}" data-cur="${sess.isMuted ? 1 : 0}">${sess.isMuted ? 'Unmute' : 'Mute'}</button>
+            ${sess.processId > 0 ? `
+            <div class="node-route-grid">
+              <span class="node-route-lbl out">OUT</span>
+              <select class="node-route-sel" data-q-app-route-pid="${sess.processId}" data-q-app-route-flow="Render" data-tip="Switch Output device for ${esc(sess.processName)} (PID ${sess.processId}) via Windows IAudioPolicyConfig.">
+                <option value="" ${curOut === '' ? 'selected' : ''}>System Default Output</option>
+                ${outEps.map(e => `<option value="${esc(e.id)}" ${curOut === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+              </select>
+              <span class="node-route-lbl in">IN</span>
+              <select class="node-route-sel" data-q-app-route-pid="${sess.processId}" data-q-app-route-flow="Capture" data-tip="Switch Input (Mic) device for ${esc(sess.processName)} (PID ${sess.processId}) via Windows IAudioPolicyConfig.">
+                <option value="" ${curIn === '' ? 'selected' : ''}>System Default Input</option>
+                ${inEps.map(e => `<option value="${esc(e.id)}" ${curIn === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+              </select>
+            </div>` : ''}
           </div>`;
         }
       } else if (n.category === 'RouterBus' && s) {
@@ -1546,9 +1565,9 @@
 
   // Delegated events on nodesLayer & wireHitSvg (registered once, never re-allocated on 1.5s poll ticks)
   nodesLayer.addEventListener('mousedown', (ev) => {
-    if (ev.target.type === 'range') {
+    if (ev.target.type === 'range' || ev.target.tagName === 'SELECT') {
       ev.stopPropagation();
-      state.isDraggingSlider = true;
+      if (ev.target.type === 'range') state.isDraggingSlider = true;
     }
   });
   nodesLayer.addEventListener('input', (ev) => {
@@ -1573,9 +1592,12 @@
       if (sess) postCmd('setSessionAudio', { endpointId: sess.endpointId, pid: sess.processId, sessionInstanceId: sess.sessionInstanceIdentifier, volume: Number(t.value) / 100 });
     } else if (t.dataset.qVmGain) {
       postCmd('setVmParam', { paramName: t.dataset.qVmGain, value: Number(t.value) });
+    } else if (t.dataset.qAppRoutePid) {
+      postCmd('setAppEndpoint', { pid: Number(t.dataset.qAppRoutePid), flow: t.dataset.qAppRouteFlow, endpointId: t.value });
     }
   });
   nodesLayer.addEventListener('click', (ev) => {
+    if (ev.target.tagName === 'SELECT') { ev.stopPropagation(); return; }
     const qBtn = ev.target.closest('button[data-q-excl], button[data-q-sysfx], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], input[type="range"]');
     if (qBtn) {
       ev.stopPropagation();
@@ -3014,7 +3036,10 @@
     inspKicker.textContent = 'WINDOWS OS AUDIO & KERNEL TUNING';
     inspTitle.textContent = 'MMCSS, Ducking & Driver Sleep';
     inspBody.innerHTML =
-      `<div class="insp-group">
+      `<div class="insp-action-bar" style="flex-wrap:wrap">
+        <button type="button" class="ctrl-btn raw-mic-btn" id="osRawMicAllBtn" data-tip="Apply Raw Mic Mode to ALL active microphones: Disable SysFx &amp; Voice Clarity, disable Ducking, enable Exclusive Bypass (Ex.A + Priority), and disable HW AGC/Loudness if exposed.">Bypass All Active Mics (Raw Mic Mode)</button>
+      </div>
+      <div class="insp-group">
         <div class="insp-group-title">User Audio Policy (HKCU · No Admin Needed)</div>
         <div class="ctrl-block">
           <div class="ctrl-row">
@@ -3062,6 +3087,7 @@
         </div>
       </div>`;
     restoreInspectorScroll(inspKey);
+    document.getElementById('osRawMicAllBtn')?.addEventListener('click', () => postCmd('bypassAllActiveMics'));
     document.getElementById('sysDuckSaveBtn')?.addEventListener('click', () => {
       postCmd('setSystemAudio', { setting: 'ducking', value: String(document.getElementById('sysDuckSelect').value) });
     });
@@ -3399,6 +3425,18 @@
               <span class="tag ${ep.disableSysFx === true ? 'capture' : (fxTypes.length ? 'warn' : '')}">${esc(winFxLabel)}</span>
             </div>
             ${fxTypes.length ? `<div class="mono dim" style="font-size:10px">Detected FX: ${esc(fxTypes.join(' · '))}</div>` : ''}
+            ${ep.dataFlow === 'Capture' ? `
+            <div style="border-top:1px solid rgba(35,48,70,0.45);padding-top:7px;display:flex;flex-direction:column;gap:6px">
+              <button type="button" class="ctrl-btn raw-mic-btn" id="epRawMicBtn" data-tip="1-click Raw Mic Mode: Disables SysFx &amp; Windows 11 Voice Clarity (VocaEffectPack), disables Windows Communications Ducking, enables Exclusive Bypass (Ex.A + Priority), and turns off Hardware KS AGC &amp; Loudness if exposed.">Raw Mic Mode (Bypass All Mic Effects)</button>
+              <div class="ctrl-btn-row">
+                ${ep.micAgcEnabled !== undefined && ep.micAgcEnabled !== null
+                  ? `<button type="button" class="ctrl-btn ${ep.micAgcEnabled ? 'warn' : 'active'}" id="epMicAgcBtn">HW AGC: ${ep.micAgcEnabled ? 'ON (Click to OFF)' : 'OFF'}</button>`
+                  : `<span class="tag" data-tip="Driver does not expose IAudioAutoGainControl on its KS topology.">HW AGC: Not Exposed</span>`}
+                ${ep.micLoudnessEnabled !== undefined && ep.micLoudnessEnabled !== null
+                  ? `<button type="button" class="ctrl-btn ${ep.micLoudnessEnabled ? 'warn' : 'active'}" id="epMicLoudBtn">HW Loudness: ${ep.micLoudnessEnabled ? 'ON (Click to OFF)' : 'OFF'}</button>`
+                  : ''}
+              </div>
+            </div>` : ''}
             <div class="insp-note"><strong>Not possible in Windows:</strong> Proprietary Driver/Hardware DSP inside closed-source <code>.sys</code> drivers (Intel SST, Realtek) or Bluetooth headset firmware has no universal bypass API. For <code>audiodg.exe</code>, individual apps must choose Exclusive/KS mode.</div>
           </div>
         </div>`;
@@ -3615,6 +3653,15 @@
       document.getElementById('epSysFxOffBtn')?.addEventListener('click', () => {
         postCmd('setSysFxEnabled', { endpointId: ep.id, enabled: false });
       });
+      document.getElementById('epRawMicBtn')?.addEventListener('click', () => {
+        postCmd('bypassAllMicEffects', { endpointId: ep.id });
+      });
+      document.getElementById('epMicAgcBtn')?.addEventListener('click', () => {
+        postCmd('setMicAgc', { endpointId: ep.id, enabled: !ep.micAgcEnabled });
+      });
+      document.getElementById('epMicLoudBtn')?.addEventListener('click', () => {
+        postCmd('setMicLoudness', { endpointId: ep.id, enabled: !ep.micLoudnessEnabled });
+      });
     }
     else if (refType === 'Session') {
       const s = state.snapshot.sessions.find(x => x.key === refId);
@@ -3625,6 +3672,10 @@
       inspKicker.textContent = `AUDIO SESSION · ${s.dataFlow.toUpperCase()}`;
       inspTitle.textContent = s.processName;
       const volPct = Math.round(s.volumeScalar * 100);
+      const outEps = state.snapshot.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Render');
+      const inEps = state.snapshot.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Capture');
+      const curOut = s.persistedOutputEndpointId || '';
+      const curIn = s.persistedInputEndpointId || '';
       inspBody.innerHTML =
         `<div class="insp-action-bar">
           <button class="ctrl-btn" id="sessLocateBtn">Show on Routing Map</button>
@@ -3642,6 +3693,28 @@
             </div>
           </div>
         </div>` +
+        (s.processId > 0 ? `<div class="insp-group">
+          <div class="insp-group-title" data-tip="Per-app Windows Output & Input endpoint override via IAudioPolicyConfigFactory (same API as Windows 11 Volume Mixer).">Per-App Output &amp; Input Routing</div>
+          <div class="ctrl-block">
+            <div class="ctrl-row">
+              <label style="min-width:44px">Output</label>
+              <select class="ctrl-select" id="sessOutSelect">
+                <option value="" ${curOut === '' ? 'selected' : ''}>System Default Output</option>
+                ${outEps.map(e => `<option value="${esc(e.id)}" ${curOut === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+              </select>
+              <button type="button" class="ctrl-btn" id="sessOutResetBtn" title="Reset Output to System Default">↺</button>
+            </div>
+            <div class="ctrl-row">
+              <label style="min-width:44px">Input</label>
+              <select class="ctrl-select" id="sessInSelect">
+                <option value="" ${curIn === '' ? 'selected' : ''}>System Default Input</option>
+                ${inEps.map(e => `<option value="${esc(e.id)}" ${curIn === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+              </select>
+              <button type="button" class="ctrl-btn" id="sessInResetBtn" title="Reset Input to System Default">↺</button>
+            </div>
+            <div class="insp-note">Changes apply immediately for most Windows apps (some apps re-open streams on next playback/call).</div>
+          </div>
+        </div>` : '') +
         kvGroup('Application Process', [
           ['Process Name', s.processName],
           ['PID', String(s.processId)],
@@ -3674,6 +3747,18 @@
       }
       document.getElementById('sessMuteBtn')?.addEventListener('click', () => {
         postCmd('setSessionAudio', { endpointId: s.endpointId, pid: s.processId, sessionInstanceId: s.sessionInstanceIdentifier, mute: !s.isMuted });
+      });
+      document.getElementById('sessOutSelect')?.addEventListener('change', (ev) => {
+        postCmd('setAppEndpoint', { pid: s.processId, flow: 'Render', endpointId: ev.target.value });
+      });
+      document.getElementById('sessInSelect')?.addEventListener('change', (ev) => {
+        postCmd('setAppEndpoint', { pid: s.processId, flow: 'Capture', endpointId: ev.target.value });
+      });
+      document.getElementById('sessOutResetBtn')?.addEventListener('click', () => {
+        postCmd('setAppEndpoint', { pid: s.processId, flow: 'Render', endpointId: '' });
+      });
+      document.getElementById('sessInResetBtn')?.addEventListener('click', () => {
+        postCmd('setAppEndpoint', { pid: s.processId, flow: 'Capture', endpointId: '' });
       });
     }
     else if (refType === 'KernelDevice') {
