@@ -40,6 +40,11 @@
   - **OS Tuning** panel for **Communications Ducking**, **Accessibility Mono Mix**, **MMCSS** (`SystemResponsiveness`, `Tasks\Audio`, `Tasks\Pro Audio`), and per-driver **`PowerSettings` idle sleep timeout** (`0s` = disable sleep to stop pops/clicks/stutter).
   - Sticky **"Unsaved changes — live refresh paused"** guard so live polls never revert your edits before saving.
 
+- **Opt-In VST3 / VST2 & DSP Plugin Playground (`Plugins` button)**
+  - Disabled by default for zero CPU/RAM/scanning overhead; enable anytime with 1 click.
+  - Scans real installed `.vst3` bundles and `.dll` VST2 folders (customizable paths) and includes built-in DSP playground nodes (`Gain`, `3-Band EQ`, `Compressor`, `Limiter`, `Noise Gate`, `Stereo Width`).
+  - Wire any **Input → Plugin → Output** (including **Plugin → Plugin chaining**), adjust Gain/Wet-Dry/Threshold/Ratio, bypass, or delete directly on the Routing Map. Everything saves permanently to `Documents\AudioRouteMap\settings.json`.
+
 - **5 Deep Inspector Tabs**
   1. `Routing Map`
   2. `Endpoints & Latency`
@@ -53,8 +58,8 @@
 
 Download either build from the [**Releases**](../../releases) page:
 
-- **`AudioRouteMap-v1.2.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
-- **`AudioRouteMap-v1.2.0-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
+- **`AudioRouteMap-v1.3.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
+- **`AudioRouteMap-v1.3.0-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
 
 > **Note:** Click **Run as Admin** inside the app when editing protected `HKLM` settings (MMCSS, VB-Audio registry, Driver `PowerSettings`).
 

@@ -17,7 +17,28 @@ public sealed class AudioSnapshot
     public List<ApoInfo> RegisteredApos { get; set; } = new();
     public List<VirtualRouterInfo> VirtualRouters { get; set; } = new();
     public SystemAudioConfig SystemConfig { get; set; } = new();
+    public PluginSnapshotInfo Plugins { get; set; } = new();
     public AudioRoutingGraph Graph { get; set; } = new();
+}
+
+public sealed class PluginSnapshotInfo
+{
+    public bool Enabled { get; set; }
+    public List<string> SearchPaths { get; set; } = new();
+    public List<VstPluginInfo> DiscoveredPlugins { get; set; } = new();
+    public List<AudioRouteMap.Services.PluginNodeConfig> Nodes { get; set; } = new();
+}
+
+public sealed class VstPluginInfo
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Format { get; set; } = ""; // Builtin | VST3 | VST2
+    public string Path { get; set; } = "";
+    public string Vendor { get; set; } = "";
+    public string Version { get; set; } = "";
+    public string Category { get; set; } = "";
+    public long SizeKb { get; set; }
 }
 
 public sealed class SystemAudioConfig

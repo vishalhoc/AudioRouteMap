@@ -87,6 +87,7 @@ internal sealed class AudioSnapshotCoordinator
             var registeredApos = _apoCollector.CollectAllRegisteredApos();
             var virtualRouters = _virtualRouterCollector.Collect(endpoints, kernelDevices);
             var systemConfig = SystemAudioConfigService.Collect();
+            var plugins = VstPluginService.BuildSnapshot(forceScan: false);
             ApplyRouterExclusiveFlags(endpoints, virtualRouters);
 
             bool isElevated = false;
@@ -111,7 +112,8 @@ internal sealed class AudioSnapshotCoordinator
                 KernelDevices = kernelDevices,
                 RegisteredApos = registeredApos,
                 VirtualRouters = virtualRouters,
-                SystemConfig = systemConfig
+                SystemConfig = systemConfig,
+                Plugins = plugins
             };
 
             snapshot.Graph = _graphBuilder.Build(snapshot);
@@ -152,7 +154,8 @@ internal sealed class AudioSnapshotCoordinator
                 KernelDevices = _lastFullSnapshot.KernelDevices,
                 RegisteredApos = _lastFullSnapshot.RegisteredApos,
                 VirtualRouters = routers,
-                SystemConfig = _lastFullSnapshot.SystemConfig
+                SystemConfig = _lastFullSnapshot.SystemConfig,
+                Plugins = VstPluginService.BuildSnapshot(forceScan: false)
             };
             next.Graph = _graphBuilder.Build(next);
             sw.Stop();

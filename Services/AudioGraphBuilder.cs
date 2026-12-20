@@ -966,6 +966,81 @@ internal sealed class AudioGraphBuilder
             }
         }
 
+        // 6b. Opt-in VST & DSP Plugin Playground Nodes (Layer 3: zero nodes emitted when disabled)
+        if (snap.Plugins?.Enabled == true && snap.Plugins.Nodes.Count > 0)
+        {
+            foreach (var p in snap.Plugins.Nodes)
+            {
+                string pid = $"plugin:{p.Id}";
+                bool isBypassed = p.Bypassed || !p.Enabled;
+                string gainTxt = $"{p.GainDb:+0.#;-0.#;0} dB";
+                string wetTxt = $"{Math.Round(p.WetDry * 100)}% wet";
+                string kindLbl = p.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase) ? "VST3"
+                    : p.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase) ? "VST2"
+                    : "DSP FX";
+
+                AddOrGetNode(new GraphNode
+                {
+                    Id = pid,
+                    Layer = 3,
+                    LayerName = "APO / DSP / Plugins",
+                    Category = "Plugin",
+                    Flow = "Bidirectional",
+                    Title = p.Name,
+                    Subtitle = $"{p.ProcessorType} · {gainTxt} · {wetTxt}{(isBypassed ? " · BYPASSED" : "")}",
+                    Badge = isBypassed ? "BYPASSED" : kindLbl,
+                    State = isBypassed ? "Disabled" : "Active",
+                    RefType = "PluginNode",
+                    RefId = p.Id,
+                    Metrics = new Dictionary<string, string>
+                    {
+                        ["Format"] = kindLbl,
+                        ["Type"] = p.ProcessorType,
+                        ["Gain"] = gainTxt,
+                        ["Wet/Dry"] = wetTxt,
+                        ["Bypassed"] = isBypassed ? "true" : "false",
+                        ["Path"] = p.PluginPath,
+                        ["Input"] = p.InputSourceId,
+                        ["Output"] = p.OutputTargetId
+                    }
+                });
+            }
+
+            // Second pass: connect wires (supports Plugin -> Plugin chaining!) & propagate live signal
+            foreach (var p in snap.Plugins.Nodes)
+            {
+                string pid = $"plugin:{p.Id}";
+                bool isBypassed = p.Bypassed || !p.Enabled;
+                bool inActive = false;
+                bool inLive = false;
+                float inPeak = 0f;
+
+                if (!string.IsNullOrWhiteSpace(p.InputSourceId) && nodesById.TryGetValue(p.InputSourceId, out var srcNode))
+                {
+                    inActive = srcNode.IsActiveSignal;
+                    inLive = srcNode.HasLiveAudio;
+                    inPeak = srcNode.PeakLevel;
+                    AddEdge(p.InputSourceId, pid, "Bidirectional", isBypassed ? "Bypassed" : "Plugin In", inActive, inLive, "PluginIn");
+                }
+
+                if (inActive && !isBypassed && nodesById.TryGetValue(pid, out var pNode))
+                {
+                    pNode.IsActiveSignal = true;
+                    if (inLive)
+                    {
+                        pNode.HasLiveAudio = true;
+                        float gainLin = (float)Math.Pow(10.0, p.GainDb / 20.0);
+                        pNode.PeakLevel = Math.Clamp(inPeak * gainLin, 0f, 1f);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(p.OutputTargetId) && nodesById.ContainsKey(p.OutputTargetId))
+                {
+                    AddEdge(pid, p.OutputTargetId, "Bidirectional", isBypassed ? "Bypassed" : "Plugin Out", inActive && !isBypassed, inLive && !isBypassed, "PluginOut");
+                }
+            }
+        }
+
         // 7. Universal Health & Mismatch Diagnostics pass
         RunHealthDiagnostics(snap, graph, nodesById, epById, kernelById, activeUnmutedByEp, virtualCableLoopEdges);
 

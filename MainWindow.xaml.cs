@@ -335,6 +335,66 @@ public partial class MainWindow : Window
                 case "openTrayMixer":
                     Dispatcher.Invoke(_toggleTrayMixer);
                     return;
+                case "setPluginSupport":
+                    {
+                        bool enabled = GetOptBool(root, "enabled") ?? false;
+                        actionRes = await Task.Run(() => VstPluginService.SetEnabled(enabled));
+                        break;
+                    }
+                case "scanVstPlugins":
+                    {
+                        var found = await Task.Run(() => VstPluginService.ScanPlugins(force: true));
+                        actionRes = (true, $"Scanned VST folders: found {found.Count} plugin(s).");
+                        break;
+                    }
+                case "addVstSearchPath":
+                    {
+                        string path = GetStr(root, "path");
+                        actionRes = await Task.Run(() => VstPluginService.AddSearchPath(path));
+                        break;
+                    }
+                case "removeVstSearchPath":
+                    {
+                        string path = GetStr(root, "path");
+                        actionRes = await Task.Run(() => VstPluginService.RemoveSearchPath(path));
+                        break;
+                    }
+                case "addPluginNode":
+                    {
+                        string kind = GetStr(root, "kind", "Builtin");
+                        string name = GetStr(root, "name", "");
+                        string pluginPath = GetStr(root, "pluginPath", "");
+                        string procType = GetStr(root, "processorType", "Gain");
+                        string inId = GetStr(root, "inputSourceId", "");
+                        string outId = GetStr(root, "outputTargetId", "");
+                        var r = await Task.Run(() => VstPluginService.AddNode(kind, name, pluginPath, procType, inId, outId));
+                        actionRes = (r.ok, r.message);
+                        break;
+                    }
+                case "updatePluginNode":
+                    {
+                        var patch = new PluginNodeConfig
+                        {
+                            Id = GetStr(root, "id"),
+                            Name = GetStr(root, "name"),
+                            Enabled = GetOptBool(root, "enabled") ?? true,
+                            Bypassed = GetOptBool(root, "bypassed") ?? false,
+                            GainDb = GetOptFiniteFloat(root, "gainDb") ?? 0f,
+                            WetDry = GetOptFiniteFloat(root, "wetDry") ?? 1f,
+                            ThresholdDb = GetOptFiniteFloat(root, "thresholdDb") ?? -12f,
+                            Ratio = GetOptFiniteFloat(root, "ratio") ?? 4f,
+                            InputSourceId = GetStr(root, "inputSourceId"),
+                            OutputTargetId = GetStr(root, "outputTargetId")
+                        };
+                        actionRes = await Task.Run(() => VstPluginService.UpdateNode(patch));
+                        break;
+                    }
+                case "removePluginNode":
+                    {
+                        string id = GetStr(root, "id");
+                        actionRes = await Task.Run(() => VstPluginService.RemoveNode(id));
+                        break;
+                    }
                 case "saveSettings":
                     if (root.TryGetProperty("data", out var sd))
                     {
@@ -373,7 +433,7 @@ public partial class MainWindow : Window
                     WebView.CoreWebView2.PostWebMessageAsJson(resJson);
                 if (cmd != "restartAsAdmin" && actionRes.Value.ok)
                 {
-                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness";
+                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode";
                     bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }

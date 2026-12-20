@@ -12,7 +12,7 @@
     <RootNamespace>AudioRouteMap</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <Product>Windows Audio Route Map</Product>
     <Title>Windows Audio Route Map</Title>
     <Description>Real-time Windows audio stack visualizer, diagnostics, and configurator (Apps, WASAPI, MME, DirectSound, ASIO, APOs, KS Topology, Drivers, Hardware/Bluetooth).</Description>

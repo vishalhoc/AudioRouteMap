@@ -1443,3 +1443,43 @@ button[data-tip], .ctrl-btn[data-tip], .tab[data-tip], .pill[data-tip] { cursor:
 }
 .fx-all-btn svg { width: 13px; height: 13px; }
 .fx-all-btn:hover { background: rgba(52, 211, 153, 0.25); }
+
+/* Opt-in VST & DSP Plugin Playground */
+#pluginsBtn.plugins-on {
+  border-color: rgba(167, 139, 250, 0.65);
+  color: #ddd6fe;
+  background: rgba(167, 139, 250, 0.14);
+}
+.plugin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.plugin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0a101b;
+  border: 1px solid rgba(40, 55, 80, 0.8);
+}
+.plugin-row-meta { min-width: 0; flex: 1; }
+.plugin-row-name { font-size: 11px; font-weight: 600; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plugin-row-sub { font-family: var(--mono); font-size: 9.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plugin-fmt-pill {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+  flex-shrink: 0;
+}
+.node-card.plugin-card {
+  border-left-color: #a78bfa !important;
+}
