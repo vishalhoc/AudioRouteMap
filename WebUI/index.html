@@ -91,6 +91,14 @@
           <input type="checkbox" id="hideSelfToggle" checked />
           <span>Hide AudioRouteMap (Self)</span>
         </label>
+        <label class="toggle-chip" data-tip="Hide or show Windows System Sounds (PID 0) across endpoints.">
+          <input type="checkbox" id="hideSysSoundsToggle" checked />
+          <span>Hide System Sounds</span>
+        </label>
+        <label class="toggle-chip" data-tip="Group multiple sessions of the same application (same PID) into ONE single node connecting to all its Output/Input endpoints.">
+          <input type="checkbox" id="groupByAppToggle" checked />
+          <span>Group per App</span>
+        </label>
         <label class="toggle-chip" data-tip="Group multiple applications sharing the same endpoint into one compact Voicemeeter-style stacked card with per-app Mute & live signal dots.">
           <input type="checkbox" id="groupAppsToggle" />
           <span>Group Apps per Device</span>

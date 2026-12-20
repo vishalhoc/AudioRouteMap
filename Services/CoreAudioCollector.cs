@@ -166,6 +166,254 @@ internal sealed class CoreAudioCollector
         return (false, sessions);
     }
 
+    /// <summary>
+    /// Ultra-lightweight collection for System Tray Quick Mixer: zero registry dumps, zero DLL scans,
+    /// zero full format probing — minimal RAM & CPU footprint.
+    /// </summary>
+    public (List<AudioEndpointInfo> endpoints, List<AudioSessionInfo> sessions) CollectTrayLightweight()
+    {
+        var endpoints = new List<AudioEndpointInfo>();
+        var sessions = new List<AudioSessionInfo>();
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            var defaults = new Dictionary<(EDataFlow, ERole), string>();
+            foreach (var f in new[] { EDataFlow.eRender, EDataFlow.eCapture })
+            {
+                foreach (var role in new[] { ERole.eConsole, ERole.eMultimedia, ERole.eCommunications })
+                {
+                    if (enumerator.GetDefaultAudioEndpoint(f, role, out var defDev) == 0 && defDev != null)
+                    {
+                        try
+                        {
+                            if (defDev.GetId(out string defId) == 0 && !string.IsNullOrEmpty(defId))
+                                defaults[(f, role)] = defId;
+                        }
+                        finally { Marshal.ReleaseComObject(defDev); }
+                    }
+                }
+            }
+            foreach (var flow in new[] { EDataFlow.eRender, EDataFlow.eCapture })
+            {
+                if (enumerator.EnumAudioEndpoints(flow, (uint)DeviceState.Active, out var col) != 0 || col == null)
+                    continue;
+                try
+                {
+                    col.GetCount(out uint count);
+                    for (uint i = 0; i < count; i++)
+                    {
+                        if (col.Item(i, out var dev) != 0 || dev == null) continue;
+                        try
+                        {
+                            dev.GetId(out string id);
+                            int braceIdx = id.LastIndexOf('{');
+                            string shortGuid = braceIdx >= 0 ? id[braceIdx..] : id;
+                            string friendly = id;
+                            if (dev.OpenPropertyStore(STGM_READ, out var props) == 0 && props != null)
+                            {
+                                try
+                                {
+                                    string fn = ReadStringProp(props, AudioConstants.PKEY_Device_FriendlyName);
+                                    if (!string.IsNullOrWhiteSpace(fn)) friendly = fn;
+                                }
+                                finally { Marshal.ReleaseComObject(props); }
+                            }
+
+                            var ep = new AudioEndpointInfo
+                            {
+                                Id = id,
+                                ShortGuid = shortGuid,
+                                DataFlow = flow == EDataFlow.eRender ? "Render" : "Capture",
+                                State = "Active",
+                                FriendlyName = friendly,
+                                IsDefaultConsole = defaults.TryGetValue((flow, ERole.eConsole), out var dc) && dc == id,
+                                IsDefaultMultimedia = defaults.TryGetValue((flow, ERole.eMultimedia), out var dm) && dm == id,
+                                IsDefaultCommunications = defaults.TryGetValue((flow, ERole.eCommunications), out var dcm) && dcm == id
+                            };
+
+                            InspectPolicyFormatAndPeriods(ep);
+                            if (ep.DataFlow == "Capture")
+                            {
+                                try
+                                {
+                                    using var fxKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                                        $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{shortGuid}\FxProperties");
+                                    if (fxKey != null)
+                                        ep.HasVoiceClarityApo = fxKey.GetValueNames()
+                                            .Any(vn => vn.Contains("9e6136e0-57ab-4949-b57a-3627be142855", StringComparison.OrdinalIgnoreCase));
+                                }
+                                catch { }
+                                InspectMicTogglesQuick(dev, ep);
+                            }
+
+                            InspectEndpointVolume(dev, ep);
+                            InspectSessionsLightweight(dev, ep, sessions);
+                            if (!IsBluetoothHandsFree(ep))
+                            {
+                                bool hasActive = sessions.Any(s => s.EndpointId == ep.Id && s.State == "Active");
+                                if (ep.DataFlow == "Render" || hasActive)
+                                    InspectEndpointMeter(dev, ep);
+                            }
+                            endpoints.Add(ep);
+                        }
+                        finally { Marshal.ReleaseComObject(dev); }
+                    }
+                }
+                finally { Marshal.ReleaseComObject(col); }
+            }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+        return (endpoints, sessions);
+    }
+
+    private static void InspectMicTogglesQuick(IMMDevice dev, AudioEndpointInfo ep)
+    {
+        try
+        {
+            var topoIid = AudioConstants.IID_IDeviceTopology;
+            if (dev.Activate(ref topoIid, CLSCTX_ALL, IntPtr.Zero, out var topoObj) != 0 || topoObj is not IDeviceTopology epTopo)
+                return;
+            try
+            {
+                if (epTopo.GetConnector(0, out var epConn) != 0 || epConn == null) return;
+                try
+                {
+                    if (epConn.GetConnectedTo(out var targetConn) != 0 || targetConn is not IPart startPart) return;
+                    try
+                    {
+                        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        WalkQuickMicToggles(startPart, ep, visited, 0);
+                    }
+                    finally { Marshal.ReleaseComObject(targetConn); }
+                }
+                finally { Marshal.ReleaseComObject(epConn); }
+            }
+            finally { Marshal.ReleaseComObject(topoObj); }
+        }
+        catch { }
+    }
+
+    private static void WalkQuickMicToggles(IPart part, AudioEndpointInfo ep, HashSet<string> visited, int depth)
+    {
+        if (depth > 18 || visited.Count > 48 || (ep.MicAgcEnabled.HasValue && ep.MicLoudnessEnabled.HasValue)) return;
+        part.GetGlobalId(out string gid);
+        if (string.IsNullOrWhiteSpace(gid) || !visited.Add(gid)) return;
+
+        if (!ep.MicAgcEnabled.HasValue)
+        {
+            var agcIid = new Guid("85401FD4-6DE4-4B9D-9869-2D6753A82F3C");
+            if (part.Activate(CLSCTX_ALL, ref agcIid, out var o) == 0 && o is IAudioAutoGainControl agc)
+            {
+                try { if (agc.GetEnabled(out bool en) == 0) ep.MicAgcEnabled = en; }
+                finally { Marshal.ReleaseComObject(o); }
+            }
+        }
+        if (!ep.MicLoudnessEnabled.HasValue)
+        {
+            var loudIid = new Guid("7D8B1437-DD53-4350-9C1B-1EE2890BD938");
+            if (part.Activate(CLSCTX_ALL, ref loudIid, out var o) == 0 && o is IAudioLoudness loud)
+            {
+                try { if (loud.GetEnabled(out bool en) == 0) ep.MicLoudnessEnabled = en; }
+                finally { Marshal.ReleaseComObject(o); }
+            }
+        }
+
+        void Walk(int hr, IPartsList? list)
+        {
+            if (hr != 0 || list == null) return;
+            try
+            {
+                list.GetCount(out uint c);
+                for (uint i = 0; i < c; i++)
+                {
+                    if (list.GetPart(i, out var ch) == 0 && ch != null)
+                    {
+                        try { WalkQuickMicToggles(ch, ep, visited, depth + 1); }
+                        finally { Marshal.ReleaseComObject(ch); }
+                    }
+                }
+            }
+            finally { Marshal.ReleaseComObject(list); }
+        }
+        Walk(part.EnumPartsIncoming(out var inL), inL);
+        Walk(part.EnumPartsOutgoing(out var outL), outL);
+    }
+
+    private static void InspectSessionsLightweight(IMMDevice dev, AudioEndpointInfo ep, List<AudioSessionInfo> allSessions)
+    {
+        var iid = AudioConstants.IID_IAudioSessionManager2;
+        if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out var obj) != 0 || obj == null) return;
+        try
+        {
+            var mgr = (IAudioSessionManager2)obj;
+            if (mgr.GetSessionEnumerator(out var enumerator) != 0 || enumerator == null) return;
+            try
+            {
+                enumerator.GetCount(out int count);
+                for (int i = 0; i < count; i++)
+                {
+                    if (enumerator.GetSession(i, out var ctrl) != 0 || ctrl == null) continue;
+                    try
+                    {
+                        ctrl.GetState(out var st);
+                        if (st == AudioSessionState.Expired) continue;
+                        var ctrl2 = ctrl as IAudioSessionControl2;
+                        uint pid = 0;
+                        string sessInstId = "";
+                        bool isSys = false;
+                        if (ctrl2 != null)
+                        {
+                            ctrl2.GetProcessId(out pid);
+                            ctrl2.GetSessionInstanceIdentifier(out sessInstId);
+                            isSys = ctrl2.IsSystemSoundsSession() == 0;
+                        }
+                        string procName = isSys ? "System Sounds" : $"PID {pid}";
+                        if (pid > 0)
+                        {
+                            try
+                            {
+                                using var p = Process.GetProcessById((int)pid);
+                                procName = isSys ? $"System Sounds ({p.ProcessName})" : p.ProcessName;
+                            }
+                            catch { }
+                        }
+                        float vol = 1f;
+                        bool muted = false;
+                        if (ctrl is ISimpleAudioVolume sav)
+                        {
+                            sav.GetMasterVolume(out vol);
+                            sav.GetMute(out muted);
+                        }
+                        float peak = 0f;
+                        if (ctrl is IAudioMeterInformation meter)
+                            meter.GetPeakValue(out peak);
+
+                        allSessions.Add(new AudioSessionInfo
+                        {
+                            Key = $"{ep.Id}|{pid}|{sessInstId}",
+                            EndpointId = ep.Id,
+                            EndpointName = ep.FriendlyName,
+                            DataFlow = ep.DataFlow,
+                            ProcessId = (int)pid,
+                            ProcessName = procName,
+                            SessionInstanceIdentifier = sessInstId ?? "",
+                            State = st.ToString(),
+                            IsSystemSounds = isSys,
+                            VolumeScalar = vol,
+                            IsMuted = muted,
+                            PeakLevel = peak,
+                            PersistedOutputEndpointId = pid > 0 ? AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eRender) : "",
+                            PersistedInputEndpointId = pid > 0 ? AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eCapture) : ""
+                        });
+                    }
+                    finally { Marshal.ReleaseComObject(ctrl); }
+                }
+            }
+            finally { Marshal.ReleaseComObject(enumerator); }
+        }
+        finally { Marshal.ReleaseComObject(obj); }
+    }
+
     private AudioEndpointInfo InspectEndpoint(
         IMMDevice dev,
         EDataFlow flow,

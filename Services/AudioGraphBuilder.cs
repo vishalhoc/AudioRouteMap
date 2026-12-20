@@ -592,10 +592,12 @@ internal sealed class AudioGraphBuilder
             .GroupBy(s => s.EndpointId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
-        // 4. Layer 0: ALL real Windows Applications & Audio Sessions (nothing filtered here; self toggle lives in UI)
+        // 4. Layer 0: ALL real Windows Applications & Audio Sessions (nothing filtered here; UI toggles control visibility)
         foreach (var sess in snap.Sessions)
         {
-            bool isSelf = sess.ProcessId == Environment.ProcessId;
+            bool isSelf = sess.ProcessId == Environment.ProcessId ||
+                          string.Equals(sess.ProcessName, "AudioRouteMap", StringComparison.OrdinalIgnoreCase);
+            bool isSys = sess.IsSystemSounds || sess.ProcessId == 0;
             epById.TryGetValue(sess.EndpointId, out var targetEp);
             float epPeak = targetEp?.PeakMeter?.MasterPeak ?? 0f;
             bool epHasLive = epPeak > LiveSignalThreshold;
@@ -647,7 +649,8 @@ internal sealed class AudioGraphBuilder
                     ["Volume"] = volStr,
                     ["Muted"] = sess.IsMuted.ToString(),
                     ["Peak"] = peakMetric,
-                    ["IsSelf"] = isSelf ? "true" : "false"
+                    ["IsSelf"] = isSelf ? "true" : "false",
+                    ["IsSystemSounds"] = isSys ? "true" : "false"
                 }
             });
 

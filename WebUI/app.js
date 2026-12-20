@@ -22,6 +22,8 @@
     showLoadedApiLinks: true,
     showRouterBridges: false,
     hideSelf: true,
+    hideSystemSounds: true,
+    groupByApp: true,
     groupApps: false,
     search: '',
     paused: false,
@@ -65,6 +67,8 @@
   const showLoadedApiLinksToggle = document.getElementById('showLoadedApiLinksToggle');
   const showRouterBridgesToggle = document.getElementById('showRouterBridgesToggle');
   const hideSelfToggle = document.getElementById('hideSelfToggle');
+  const hideSysSoundsToggle = document.getElementById('hideSysSoundsToggle');
+  const groupByAppToggle = document.getElementById('groupByAppToggle');
   const groupAppsToggle = document.getElementById('groupAppsToggle');
   const mapViewport = document.getElementById('mapViewport');
   const mapWorld = document.getElementById('mapWorld');
@@ -239,17 +243,70 @@
     renderActiveView();
   });
 
+  function persistSettings() {
+    postCmd('saveSettings', {
+      data: {
+        hideSelf: state.hideSelf,
+        hideSystemSounds: state.hideSystemSounds,
+        groupByApp: state.groupByApp,
+        groupApps: state.groupApps,
+        showOffline: state.showOffline,
+        showLegacyMap: state.showLegacyMap,
+        showAsio: state.showAsio,
+        showKs: state.showKs,
+        showLoadedApiLinks: state.showLoadedApiLinks,
+        showRouterBridges: state.showRouterBridges,
+        flowFilter: state.flowFilter,
+        pollIntervalMs: Number(intervalSelect?.value || 1500)
+      }
+    });
+  }
+
+  function applyLoadedSettings(cfg) {
+    if (!cfg) return;
+    if (typeof cfg.hideSelf === 'boolean') state.hideSelf = cfg.hideSelf;
+    if (typeof cfg.hideSystemSounds === 'boolean') state.hideSystemSounds = cfg.hideSystemSounds;
+    if (typeof cfg.groupByApp === 'boolean') state.groupByApp = cfg.groupByApp;
+    if (typeof cfg.groupApps === 'boolean') state.groupApps = cfg.groupApps;
+    if (typeof cfg.showOffline === 'boolean') state.showOffline = cfg.showOffline;
+    if (typeof cfg.showLegacyMap === 'boolean') state.showLegacyMap = cfg.showLegacyMap;
+    if (typeof cfg.showAsio === 'boolean') state.showAsio = cfg.showAsio;
+    if (typeof cfg.showKs === 'boolean') state.showKs = cfg.showKs;
+    if (typeof cfg.showLoadedApiLinks === 'boolean') state.showLoadedApiLinks = cfg.showLoadedApiLinks;
+    if (typeof cfg.showRouterBridges === 'boolean') state.showRouterBridges = cfg.showRouterBridges;
+    if (typeof cfg.flowFilter === 'string' && cfg.flowFilter) state.flowFilter = cfg.flowFilter;
+
+    if (showOfflineToggle) showOfflineToggle.checked = state.showOffline;
+    if (showLegacyMapToggle) showLegacyMapToggle.checked = state.showLegacyMap;
+    if (showAsioToggle) showAsioToggle.checked = state.showAsio;
+    if (showKsToggle) showKsToggle.checked = state.showKs;
+    if (showLoadedApiLinksToggle) showLoadedApiLinksToggle.checked = state.showLoadedApiLinks;
+    if (showRouterBridgesToggle) showRouterBridgesToggle.checked = state.showRouterBridges;
+    if (hideSelfToggle) hideSelfToggle.checked = state.hideSelf;
+    if (hideSysSoundsToggle) hideSysSoundsToggle.checked = state.hideSystemSounds;
+    if (groupByAppToggle) groupByAppToggle.checked = state.groupByApp;
+    if (groupAppsToggle) groupAppsToggle.checked = state.groupApps;
+    if (cfg.pollIntervalMs && intervalSelect) {
+      intervalSelect.value = String(cfg.pollIntervalMs);
+      postCmd('setAutoRefresh', { enabled: !state.paused, intervalMs: Number(cfg.pollIntervalMs) });
+    }
+    syncLoadedApiChipState();
+    document.querySelectorAll('#flowFilters .pill').forEach(p => p.classList.toggle('active', p.dataset.flow === state.flowFilter));
+  }
+
   // Flow filters
   document.getElementById('flowFilters').addEventListener('click', (e) => {
     const pill = e.target.closest('.pill');
     if (!pill) return;
     state.flowFilter = pill.dataset.flow;
     document.querySelectorAll('#flowFilters .pill').forEach(p => p.classList.toggle('active', p === pill));
+    persistSettings();
     renderActiveView();
   });
 
   showOfflineToggle.addEventListener('change', () => {
     state.showOffline = showOfflineToggle.checked;
+    persistSettings();
     renderActiveView();
   });
   function syncLoadedApiChipState() {
@@ -263,14 +320,17 @@
   showLegacyMapToggle?.addEventListener('change', () => {
     state.showLegacyMap = showLegacyMapToggle.checked;
     syncLoadedApiChipState();
+    persistSettings();
     renderActiveView();
   });
   showAsioToggle?.addEventListener('change', () => {
     state.showAsio = showAsioToggle.checked;
+    persistSettings();
     renderActiveView();
   });
   showKsToggle?.addEventListener('change', () => {
     state.showKs = showKsToggle.checked;
+    persistSettings();
     renderActiveView();
   });
   showLoadedApiLinksToggle?.addEventListener('change', () => {
@@ -280,6 +340,7 @@
       if (showLegacyMapToggle) showLegacyMapToggle.checked = true;
       syncLoadedApiChipState();
     }
+    persistSettings();
     renderActiveView();
   });
   resetFiltersBtn?.addEventListener('click', () => {
@@ -292,30 +353,51 @@
     state.showKs = true;
     state.showLoadedApiLinks = true;
     state.hideSelf = true;
+    state.hideSystemSounds = true;
+    state.groupByApp = true;
+    state.groupApps = false;
     showOfflineToggle.checked = false;
     if (showLegacyMapToggle) showLegacyMapToggle.checked = true;
     if (showAsioToggle) showAsioToggle.checked = true;
     if (showKsToggle) showKsToggle.checked = true;
     if (showLoadedApiLinksToggle) showLoadedApiLinksToggle.checked = true;
     if (hideSelfToggle) hideSelfToggle.checked = true;
+    if (hideSysSoundsToggle) hideSysSoundsToggle.checked = true;
+    if (groupByAppToggle) groupByAppToggle.checked = true;
+    if (groupAppsToggle) groupAppsToggle.checked = false;
     syncLoadedApiChipState();
     document.querySelectorAll('#flowFilters .pill').forEach(p => p.classList.toggle('active', p.dataset.flow === 'all'));
+    persistSettings();
     renderActiveView();
   });
   intervalSelect?.addEventListener('change', () => {
     postCmd('setAutoRefresh', { enabled: !state.paused, intervalMs: Number(intervalSelect.value) });
+    persistSettings();
     showToast(`Refresh interval set to ${Number(intervalSelect.value) / 1000}s`);
   });
   showRouterBridgesToggle?.addEventListener('change', () => {
     state.showRouterBridges = showRouterBridgesToggle.checked;
+    persistSettings();
     renderActiveView();
   });
   hideSelfToggle?.addEventListener('change', () => {
     state.hideSelf = hideSelfToggle.checked;
+    persistSettings();
+    renderActiveView();
+  });
+  hideSysSoundsToggle?.addEventListener('change', () => {
+    state.hideSystemSounds = hideSysSoundsToggle.checked;
+    persistSettings();
+    renderActiveView();
+  });
+  groupByAppToggle?.addEventListener('change', () => {
+    state.groupByApp = groupByAppToggle.checked;
+    persistSettings();
     renderActiveView();
   });
   groupAppsToggle?.addEventListener('change', () => {
     state.groupApps = groupAppsToggle.checked;
+    persistSettings();
     renderActiveView();
   });
 
@@ -621,7 +703,13 @@
     window.chrome.webview.addEventListener('message', (event) => {
       const msg = event.data;
       if (!msg) return;
-      if (msg.type === 'snapshot') {
+      if (msg.type === 'settings') {
+        applyLoadedSettings(msg.data);
+        if (state.snapshot) {
+          renderTopMeta();
+          renderActiveView();
+        }
+      } else if (msg.type === 'snapshot') {
         state.snapshot = msg.data;
         renderTopMeta();
         if (!state.isDraggingSlider) renderActiveView();
@@ -689,10 +777,18 @@
     updateMultiSelectBar();
   }
 
+  function isSelfAppNode(n) {
+    return n.category === 'App' && (n.metrics?.IsSelf === 'true' || /^audioroutemap(\.exe)?$/i.test((n.title || '').trim()));
+  }
+
+  function isSystemSoundsNode(n) {
+    return n.category === 'App' && (n.metrics?.IsSystemSounds === 'true' || n.metrics?.PID === '0' || /^system sounds/i.test((n.title || '').trim()));
+  }
+
   function updateTabCounts(s) {
     const leg = s.legacyApis;
     const counts = {
-      map: s.graph.nodes.filter(n => (!state.hideSelf || n.metrics?.IsSelf !== 'true') && (state.showOffline || isNodeOnline(n) || n.isActiveSignal)).length,
+      map: s.graph.nodes.filter(n => (!state.hideSelf || !isSelfAppNode(n)) && (!state.hideSystemSounds || !isSystemSoundsNode(n)) && (state.showOffline || isNodeOnline(n) || n.isActiveSignal)).length,
       endpoints: s.endpoints.filter(e => state.showOffline || e.state === 'Active').length,
       apos: s.registeredApos.length,
       legacy: leg.waveOutDevices.length + leg.waveInDevices.length + leg.directSoundRender.length + leg.directSoundCapture.length + leg.asioDrivers.length + leg.midiOutDevices.length + leg.midiInDevices.length + leg.mixerDevices.length,
@@ -804,10 +900,11 @@
     const rawNodes = state.snapshot.graph.nodes;
     const rawEdges = state.snapshot.graph.edges;
 
-    // Step 1: Filter by offline, self, legacy wrappers, and flow
+    // Step 1: Filter by offline, self, system sounds, legacy wrappers, and flow
     let allowed = new Set();
     for (const n of rawNodes) {
-      if (state.hideSelf && n.metrics?.IsSelf === 'true') continue;
+      if (state.hideSelf && isSelfAppNode(n)) continue;
+      if (state.hideSystemSounds && isSystemSoundsNode(n)) continue;
       if (!state.showOffline && !isNodeOnline(n) && !n.isActiveSignal) continue;
       if (!state.showLegacyMap && (n.category === 'MME' || n.category === 'DirectSound' || n.category === 'MIDI')) continue;
       if (!state.showAsio && n.category === 'ASIO') continue;
@@ -818,8 +915,8 @@
       allowed.add(n.id);
     }
 
-    // If self sessions are hidden, also remove orphaned WASAPI hub nodes that had only self sessions connected
-    if (state.hideSelf) {
+    // Remove orphaned WASAPI hub nodes whose apps were all hidden by self/system sounds/filter
+    if (state.hideSelf || state.hideSystemSounds) {
       const nodeById = new Map(rawNodes.map(n => [n.id, n]));
       for (const id of [...allowed]) {
         const n = nodeById.get(id);
@@ -897,6 +994,69 @@
       if (!state.showRouterBridges && (e.kind === 'RouterInternalBridge' || e.kind === 'RouterInternalReturn')) return false;
       return true;
     });
+
+    // Merge multiple sessions of the SAME application (by PID or System Sounds) into ONE clean App card
+    if (state.groupByApp && !state.groupApps) {
+      const pidGroups = new Map();
+      const nodeToPidKey = new Map();
+      const keptNodes = [];
+      for (const n of nodes) {
+        if (n.category !== 'App') { keptNodes.push(n); continue; }
+        const pid = n.metrics?.PID || '0';
+        const pKey = (pid === '0' || isSystemSoundsNode(n)) ? 'apppid:SYSTEM' : `apppid:${pid}`;
+        if (!pidGroups.has(pKey)) pidGroups.set(pKey, []);
+        pidGroups.get(pKey).push(n);
+        nodeToPidKey.set(n.id, pKey);
+      }
+
+      for (const [pKey, list] of pidGroups.entries()) {
+        if (list.length === 1) {
+          nodeToPidKey.delete(list[0].id);
+          keptNodes.push(list[0]);
+          continue;
+        }
+        // Choose the most active/live session as the primary reference for controls
+        const sorted = [...list].sort((a, b) => (b.peakLevel || 0) - (a.peakLevel || 0) || (b.isActiveSignal ? 1 : 0) - (a.isActiveSignal ? 1 : 0));
+        const primary = sorted[0];
+        const anyLive = list.some(x => x.hasLiveAudio);
+        const anyActive = list.some(x => x.isActiveSignal);
+        const maxPeak = Math.max(0, ...list.map(x => x.peakLevel || 0));
+        const flows = new Set(list.map(x => x.flow));
+        const mergedFlow = flows.size > 1 ? 'Bidirectional' : primary.flow;
+        const allApis = [...new Set(list.flatMap(x => (x.metrics?.APIs || '').split(',').map(a => a.trim()).filter(Boolean)))].sort().join(', ');
+        keptNodes.push({
+          ...primary,
+          id: pKey,
+          flow: mergedFlow,
+          badge: anyLive ? 'AUDIO' : (anyActive ? 'ACTIVE' : `${list.length} EP`),
+          isActiveSignal: anyActive,
+          hasLiveAudio: anyLive,
+          peakLevel: maxPeak,
+          subtitle: `PID ${primary.metrics?.PID || '0'} · ${list.length} endpoints · ${primary.metrics?.Volume || ''}`,
+          metrics: {
+            ...primary.metrics,
+            APIs: allApis || primary.metrics?.APIs || 'WASAPI',
+            Sessions: String(list.length)
+          }
+        });
+      }
+
+      const remapped = new Map();
+      for (const e of edges) {
+        const fid = nodeToPidKey.get(e.fromId) || e.fromId;
+        const tid = nodeToPidKey.get(e.toId) || e.toId;
+        if (fid === tid) continue;
+        const rk = `${fid}->${tid}|${e.kind}`;
+        if (!remapped.has(rk)) remapped.set(rk, { ...e, id: rk, fromId: fid, toId: tid });
+        else {
+          const ex = remapped.get(rk);
+          if (e.isActiveSignal) ex.isActiveSignal = true;
+          if (e.hasLiveAudio) ex.hasLiveAudio = true;
+        }
+      }
+      nodes = keptNodes;
+      edges = [...remapped.values()];
+    }
 
     // Optional Voicemeeter-style Compact App Stack: group multiple App sessions sharing the same endpoint & flow
     if (state.groupApps) {
@@ -1022,7 +1182,7 @@
     const selNodeObj = state.selectedNodeId ? nodes.find(x => x.id === state.selectedNodeId) : null;
     const selDigest = selNodeObj ? `${selNodeObj.subtitle}|${selNodeObj.metrics?.Muted}|${selNodeObj.metrics?.AllowExclusive}|${selNodeObj.metrics?.ExclusiveInUse}|${selNodeObj.metrics?.SysFx}|${selNodeObj.metrics?.IsDefaultDevice}|${selNodeObj.metrics?.IsDefaultComms}|${selNodeObj.badge}|${selNodeObj.healthLevel || ''}` : '';
     const multiSig = [...state.selectedMultiIds].sort().join(',');
-    const layoutSig = `${state.selectedNodeId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
+    const layoutSig = `${state.selectedNodeId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.hideSystemSounds}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
     if (state._lastMapSig === layoutSig && nodesLayer.children.length === nodes.length) {
       state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
       state._mapEdgesById = new Map(edges.map(x => [x.id, x]));
@@ -1166,6 +1326,11 @@
     const SVG_MUTE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 6h2.6l3.4-2.8v9.6L5.1 10H2.5z"/><path d="M11 6l3.2 4M14.2 6L11 10"/></svg>`;
     const SVG_DEF_CHECK = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>`;
     const SVG_DEF_PHONE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.2 2.8l2.2-.5 1.3 3-1.5 1.2a8.2 8.2 0 0 0 4.3 4.3l1.2-1.5 3 1.3-.5 2.2c-.2.8-1 1.4-1.9 1.3A11.4 11.4 0 0 1 1.9 4.7c-.1-.9.5-1.7 1.3-1.9z"/></svg>`;
+    const SVG_VC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.6" y="1.8" width="4.8" height="7.6" rx="2.4"/><path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v2.2"/></svg>`;
+    const SVG_AGC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 11.5a5.8 5.8 0 1 1 11 0"/><path d="M8 10.5l3.5-4.3"/></svg>`;
+    const SVG_LOUD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 12.5V9M6 12.5V6.5M9.5 12.5V4M13 12.5V2"/></svg>`;
+    const SVG_BOLT = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 1.5L3 9h4.8L7 14.5 13 7H8.2z"/></svg>`;
+    const SVG_SHIELD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.6l5.4 2.2v3.7c0 3.4-2.3 5.8-5.4 6.9-3.1-1.1-5.4-3.5-5.4-6.9V3.8z"/></svg>`;
 
     const buildEndpointIconStrip = (n, isExpanded) => {
       const m = n.metrics || {};
@@ -1279,6 +1444,15 @@
               </div>` : ''}
           ` : ''}
           ${ep.state === 'Disabled' ? `<button type="button" class="mini-btn active" data-q-ep-enable="${esc(ep.id)}">Enable</button>` : ''}
+          ${canEdit ? `<div class="node-fx-bar">
+            <button type="button" class="fx-chip ${!fxBypassed ? 'on-amber' : ''}" data-q-sysfx="${esc(ep.id)}" data-cur="${fxBypassed ? 1 : 0}" data-tip="APO / SysFx: ${!fxBypassed ? 'ON' : 'OFF (Bypassed)'} — click to toggle">${SVG_FX_ON}APO</button>
+            ${ep.dataFlow === 'Capture' || ep.hasVoiceClarityApo ? `<button type="button" class="fx-chip ${ep.hasVoiceClarityApo && !fxBypassed ? 'on-amber' : ''}" ${ep.hasVoiceClarityApo ? `data-q-sysfx="${esc(ep.id)}" data-cur="${fxBypassed ? 1 : 0}"` : 'disabled'} data-tip="${ep.hasVoiceClarityApo ? `Voice Clarity (VocaEffectPack): ${!fxBypassed ? 'ON' : 'OFF'} — toggled via Disable_SysFx` : 'Voice Clarity: Not registered on this device'}">${SVG_VC}VC</button>` : ''}
+            ${ep.dataFlow === 'Capture' ? `<button type="button" class="fx-chip ${ep.micAgcEnabled === true ? 'on-amber' : ''}" ${ep.micAgcEnabled !== undefined && ep.micAgcEnabled !== null ? `data-q-mic-agc="${esc(ep.id)}" data-cur="${ep.micAgcEnabled ? 1 : 0}"` : 'disabled'} data-tip="${ep.micAgcEnabled !== undefined && ep.micAgcEnabled !== null ? `Hardware AGC: ${ep.micAgcEnabled ? 'ON' : 'OFF'} — click to toggle` : 'Hardware AGC: Not exposed by driver'}">${SVG_AGC}AGC</button>` : ''}
+            ${ep.dataFlow === 'Capture' ? `<button type="button" class="fx-chip ${ep.micLoudnessEnabled === true ? 'on-amber' : ''}" ${ep.micLoudnessEnabled !== undefined && ep.micLoudnessEnabled !== null ? `data-q-mic-loud="${esc(ep.id)}" data-cur="${ep.micLoudnessEnabled ? 1 : 0}"` : 'disabled'} data-tip="${ep.micLoudnessEnabled !== undefined && ep.micLoudnessEnabled !== null ? `Hardware Loudness: ${ep.micLoudnessEnabled ? 'ON' : 'OFF'} — click to toggle` : 'Hardware Loudness: Not exposed by driver'}">${SVG_LOUD}Loud</button>` : ''}
+            <button type="button" class="fx-chip ${exclOn ? 'on-cyan' : ''}" data-q-excl="${esc(ep.id)}" data-cur="${exclOn ? 1 : 0}" data-tip="Allow Exclusive Mode (Ex.A): ${exclOn ? 'ON' : 'OFF'}">${SVG_LOCK_ON}Ex.A</button>
+            <button type="button" class="fx-chip ${ep.exclusiveModePriority ? 'on-violet' : ''}" data-q-excl-prio="${esc(ep.id)}" data-cur="${ep.exclusiveModePriority ? 1 : 0}" data-tip="Exclusive Priority (Ex.P): ${ep.exclusiveModePriority ? 'ON' : 'OFF'}">${SVG_BOLT}Ex.P</button>
+            <button type="button" class="fx-chip raw-all" data-q-raw-ep="${esc(ep.id)}" data-flow="${esc(ep.dataFlow)}" data-tip="1-click bypass ALL supported effects (${ep.dataFlow === 'Capture' ? 'APO, Voice Clarity, Ducking, Ex.A/P, HW AGC, Loudness' : 'APO/SysFx + Ex.A/P'})">${SVG_SHIELD}Raw</button>
+          </div>` : ''}
           ${allEps.length > 1 ? `<div style="width:100%;font-size:9.5px;color:var(--text-muted);font-family:var(--mono);margin-top:2px">+${allEps.length - 1} more endpoint${allEps.length === 2 ? '' : 's'} — see Inspector drawer</div>` : ''}
         </div>`;
       } else if (n.category === 'App' && s) {
@@ -1289,6 +1463,22 @@
           const inEps = s.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Capture');
           const curOut = sess.persistedOutputEndpointId || '';
           const curIn = sess.persistedInputEndpointId || '';
+          const effOutEp = outEps.find(e => e.id === curOut) || outEps.find(e => e.isDefaultConsole) || outEps[0];
+          const effInEp = inEps.find(e => e.id === curIn) || inEps.find(e => e.isDefaultConsole) || inEps[0];
+          const outFxHtml = effOutEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:1px;margin-top:2px;grid-column:1 / -1">
+            <button type="button" class="fx-chip ${effOutEp.disableSysFx !== true ? 'on-amber' : ''}" data-q-sysfx="${esc(effOutEp.id)}" data-cur="${effOutEp.disableSysFx === true ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)}] APO/SysFx">${SVG_FX_ON}APO</button>
+            <button type="button" class="fx-chip ${effOutEp.allowExclusiveMode ? 'on-cyan' : ''}" data-q-excl="${esc(effOutEp.id)}" data-cur="${effOutEp.allowExclusiveMode ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)}] Ex.A">${SVG_LOCK_ON}Ex.A</button>
+            <button type="button" class="fx-chip ${effOutEp.exclusiveModePriority ? 'on-violet' : ''}" data-q-excl-prio="${esc(effOutEp.id)}" data-cur="${effOutEp.exclusiveModePriority ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)}] Ex.P">${SVG_BOLT}Ex.P</button>
+            <button type="button" class="fx-chip raw-all" data-q-raw-ep="${esc(effOutEp.id)}" data-flow="Render" data-tip="Bypass ALL Output FX on '${esc(effOutEp.friendlyName)}'">${SVG_SHIELD}Raw</button>
+          </div>` : '';
+          const inFxHtml = effInEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:1px;margin-top:2px;grid-column:1 / -1">
+            <button type="button" class="fx-chip ${effInEp.disableSysFx !== true ? 'on-amber' : ''}" data-q-sysfx="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}" data-tip="[${esc(effInEp.friendlyName)}] Mic APO/SysFx">${SVG_FX_ON}APO</button>
+            <button type="button" class="fx-chip ${effInEp.hasVoiceClarityApo && effInEp.disableSysFx !== true ? 'on-amber' : ''}" ${effInEp.hasVoiceClarityApo ? `data-q-sysfx="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}"` : 'disabled'} data-tip="Voice Clarity">${SVG_VC}VC</button>
+            <button type="button" class="fx-chip ${effInEp.micAgcEnabled === true ? 'on-amber' : ''}" ${effInEp.micAgcEnabled !== undefined && effInEp.micAgcEnabled !== null ? `data-q-mic-agc="${esc(effInEp.id)}" data-cur="${effInEp.micAgcEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW AGC">${SVG_AGC}AGC</button>
+            <button type="button" class="fx-chip ${effInEp.micLoudnessEnabled === true ? 'on-amber' : ''}" ${effInEp.micLoudnessEnabled !== undefined && effInEp.micLoudnessEnabled !== null ? `data-q-mic-loud="${esc(effInEp.id)}" data-cur="${effInEp.micLoudnessEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW Loudness">${SVG_LOUD}Loud</button>
+            <button type="button" class="fx-chip ${effInEp.allowExclusiveMode ? 'on-cyan' : ''}" data-q-excl="${esc(effInEp.id)}" data-cur="${effInEp.allowExclusiveMode ? 1 : 0}" data-tip="[${esc(effInEp.friendlyName)}] Mic Ex.A">${SVG_LOCK_ON}Ex.A</button>
+            <button type="button" class="fx-chip raw-all" data-q-raw-ep="${esc(effInEp.id)}" data-flow="Capture" data-tip="Bypass ALL Mic FX on '${esc(effInEp.friendlyName)}'">${SVG_SHIELD}Raw</button>
+          </div>` : '';
           controlsHtml = `<div class="node-quick-controls">
             <input type="range" class="ctrl-slider" data-q-sess-vol="${esc(sess.key)}" min="0" max="100" value="${volPct}" data-tip="Adjust app session volume" />
             <span class="q-val" data-q-val-for="sess:${esc(sess.key)}">${volPct}%</span>
@@ -1300,11 +1490,13 @@
                 <option value="" ${curOut === '' ? 'selected' : ''}>System Default Output</option>
                 ${outEps.map(e => `<option value="${esc(e.id)}" ${curOut === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
               </select>
+              ${outFxHtml}
               <span class="node-route-lbl in">IN</span>
               <select class="node-route-sel" data-q-app-route-pid="${sess.processId}" data-q-app-route-flow="Capture" data-tip="Switch Input (Mic) device for ${esc(sess.processName)} (PID ${sess.processId}) via Windows IAudioPolicyConfig.">
                 <option value="" ${curIn === '' ? 'selected' : ''}>System Default Input</option>
                 ${inEps.map(e => `<option value="${esc(e.id)}" ${curIn === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
               </select>
+              ${inFxHtml}
             </div>` : ''}
           </div>`;
         }
@@ -1598,11 +1790,22 @@
   });
   nodesLayer.addEventListener('click', (ev) => {
     if (ev.target.tagName === 'SELECT') { ev.stopPropagation(); return; }
-    const qBtn = ev.target.closest('button[data-q-excl], button[data-q-sysfx], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], input[type="range"]');
+    const qBtn = ev.target.closest('button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], input[type="range"]');
     if (qBtn) {
       ev.stopPropagation();
       if (qBtn.dataset.qExcl) postCmd('setExclusiveMode', { endpointId: qBtn.dataset.qExcl, allow: qBtn.dataset.cur !== '1' });
+      else if (qBtn.dataset.qExclPrio) postCmd('setExclusiveMode', { endpointId: qBtn.dataset.qExclPrio, priority: qBtn.dataset.cur !== '1' });
       else if (qBtn.dataset.qSysfx) postCmd('setSysFxEnabled', { endpointId: qBtn.dataset.qSysfx, enabled: qBtn.dataset.cur === '1' });
+      else if (qBtn.dataset.qMicAgc) postCmd('setMicAgc', { endpointId: qBtn.dataset.qMicAgc, enabled: qBtn.dataset.cur !== '1' });
+      else if (qBtn.dataset.qMicLoud) postCmd('setMicLoudness', { endpointId: qBtn.dataset.qMicLoud, enabled: qBtn.dataset.cur !== '1' });
+      else if (qBtn.dataset.qRawEp) {
+        if (qBtn.dataset.flow === 'Capture') {
+          postCmd('bypassAllMicEffects', { endpointId: qBtn.dataset.qRawEp });
+        } else {
+          postCmd('setSysFxEnabled', { endpointId: qBtn.dataset.qRawEp, enabled: false });
+          postCmd('prepareExclusiveBypass', { endpointId: qBtn.dataset.qRawEp });
+        }
+      }
       else if (qBtn.dataset.qEpMute) postCmd('setEndpointVolume', { endpointId: qBtn.dataset.qEpMute, mute: qBtn.dataset.cur !== '1' });
       else if (qBtn.dataset.qEpDefToggle) {
         state.openDefMenuEpId = (state.openDefMenuEpId === qBtn.dataset.qEpDefToggle) ? null : qBtn.dataset.qEpDefToggle;
@@ -3383,61 +3586,75 @@
             <button class="ctrl-btn" data-period="5" data-tip="Balanced 5 ms engine period.">5ms</button>
             <button class="ctrl-btn" data-period="10" data-tip="Standard Windows 10 ms engine period.">10ms</button>
             <button class="ctrl-btn" id="epPeriodApplyBtn" data-tip="Apply custom Engine Period via IPolicyConfig::SetProcessingPeriod.">Set</button>
-          </div>
-
-          <div class="ctrl-btn-row">
-            <button class="ctrl-btn ${ep.allowExclusiveMode ? 'active' : ''}" id="epExclAllowBtn" data-tip="Allow apps (DAWs, Voicemeeter, players) to take Exclusive Mode control of this device.">Allow Exclusive: ${ep.allowExclusiveMode ? 'ON' : 'OFF'}</button>
-            <button class="ctrl-btn ${ep.exclusiveModePriority ? 'active' : ''}" id="epExclPrioBtn" data-tip="Give Exclusive Mode applications priority over shared-mode streams.">Exclusive Priority: ${ep.exclusiveModePriority ? 'ON' : 'OFF'}</button>
-          </div>
-
-          <div class="ctrl-btn-row">
-            <button class="ctrl-btn ${ep.disableSysFx !== true ? 'active' : ''}" id="epSysFxOnBtn" data-tip="Enable Windows 11 'Device Default Effects' & APOs (Disable_SysFx = 0 in FxProperties).">Win11 Effects: ON</button>
-            <button class="ctrl-btn ${ep.disableSysFx === true ? 'danger active' : ''}" id="epSysFxOffBtn" data-tip="Bypass Windows 11 'Device Default Effects', Voice Clarity, and standard SFX/MFX/EFX APOs (Disable_SysFx = 1 in FxProperties).">Bypass Win11 Effects / APOs</button>
           </div>` : ''}
         </div>
       </div>`;
 
-      // Real Bypass Status & Controls (only features genuinely supported by Windows)
+      // Real Per-Effect Icon Toggle Grid (each effect separate + 1-click All Raw)
       if (ep.state === 'Active') {
+        const sc = state.snapshot.systemConfig || {};
+        const duckOn = sc.duckingPreference !== undefined && sc.duckingPreference !== 3;
+        const monoOn = !!sc.monoMixEnabled;
+        const apoOn = ep.disableSysFx !== true;
+        const hasVc = !!ep.hasVoiceClarityApo;
+        const hasAgc = ep.micAgcEnabled !== undefined && ep.micAgcEnabled !== null;
+        const hasLoud = ep.micLoudnessEnabled !== undefined && ep.micLoudnessEnabled !== null;
         const fxTypes = [];
         if (ep.hasStandardApos) fxTypes.push('SFX/MFX/EFX');
         if (ep.hasCompositeApos) fxTypes.push('Composite');
-        if (ep.hasOffloadApos) fxTypes.push('Offload (OSFX/OMFX)');
-        if (ep.hasVoiceClarityApo) fxTypes.push('Voice Clarity (VocaEffectPack)');
-        const winFxLabel = ep.disableSysFx === true
-          ? 'Off / Bypassed (Disable_SysFx=1)'
-          : (fxTypes.length ? 'Device Default Effects (Active)' : 'None Registered');
+        if (ep.hasOffloadApos) fxTypes.push('Offload');
+        if (hasVc) fxTypes.push('Voice Clarity');
         const audiodgStatus = ep.audiodgBypassStatus || (ep.isExclusiveInUse ? 'Bypassed (Exclusive/KS)' : 'Shared Mixer');
-        const exclReady = ep.allowExclusiveMode && ep.exclusiveModePriority;
         const audiodgTagCls = ep.isExclusiveInUse ? 'capture' : (audiodgStatus.includes('SRC') ? 'warn' : '');
+
+        const I_APO = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.8l1.6 3.7 3.7 1.6-3.7 1.6L8 12.4l-1.6-3.7L2.7 7.1l3.7-1.6z"/></svg>`;
+        const I_VC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.6" y="1.8" width="4.8" height="7.6" rx="2.4"/><path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v2.2"/></svg>`;
+        const I_AGC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 11.5a5.8 5.8 0 1 1 11 0"/><path d="M8 10.5l3.5-4.3"/></svg>`;
+        const I_LOUD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 12.5V9M6 12.5V6.5M9.5 12.5V4M13 12.5V2"/></svg>`;
+        const I_LOCK = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.2" y="7" width="9.6" height="6.8" rx="1.5"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/></svg>`;
+        const I_BOLT = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 1.5L3 9h4.8L7 14.5 13 7H8.2z"/></svg>`;
+        const I_DUCK = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.2 2.8l2.2-.5 1.3 3-1.5 1.2a8.2 8.2 0 0 0 4.3 4.3l1.2-1.5 3 1.3-.5 2.2c-.2.8-1 1.4-1.9 1.3A11.4 11.4 0 0 1 1.9 4.7c-.1-.9.5-1.7 1.3-1.9z"/></svg>`;
+        const I_MONO = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5.7" cy="8" r="3.2"/><circle cx="10.3" cy="8" r="3.2"/></svg>`;
+        const I_SHIELD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.6l5.4 2.2v3.7c0 3.4-2.3 5.8-5.4 6.9-3.1-1.1-5.4-3.5-5.4-6.9V3.8z"/></svg>`;
+
         html += `<div class="insp-group">
-          <div class="insp-group-title">Bypass Status &amp; Controls (Windows-Supported)</div>
+          <div class="insp-group-title" data-tip="Click each icon card to toggle that specific audio effect individually, or click Bypass All at Once below.">Effects &amp; Bypass Controls</div>
           <div class="ctrl-block">
             <div class="ctrl-row">
-              <label data-tip="Shows whether audio currently bypasses audiodg.exe Shared Mixer via Exclusive Mode / KS.">audiodg.exe Mixer &amp; SRC</label>
+              <label>audiodg.exe Path</label>
               <span class="tag ${audiodgTagCls}">${esc(audiodgStatus)}</span>
             </div>
-            <div class="ctrl-btn-row">
-              <button type="button" class="ctrl-btn ${exclReady ? 'active' : ''}" id="epPrepExclBypassBtn" data-tip="Sets Allow Exclusive (Ex.A) = ON and Exclusive Priority = ON so Exclusive/KS-capable apps (Voicemeeter KS, DAWs, Foobar, Tidal) bypass audiodg.exe mixing &amp; SRC.">${exclReady ? 'Exclusive Bypass Ready (Ex.A + Prio ON)' : 'Enable Exclusive Bypass (Ex.A + Prio)'}</button>
+            <div class="fx-icon-grid">
+              <button type="button" class="fx-card ${apoOn ? 'on-amber' : 'off-ok'}" id="fxCardApoBtn" data-tip="Standard/Composite/Offload APOs (Disable_SysFx).">
+                ${I_APO}<span class="fx-card-meta"><span class="fx-card-name">APOs / SysFx</span><span class="fx-card-state">${apoOn ? 'ON' : 'OFF (Bypassed)'}</span></span>
+              </button>
+              <button type="button" class="fx-card ${hasVc && apoOn ? 'on-amber' : (hasVc ? 'off-ok' : '')}" id="fxCardVcBtn" ${hasVc ? '' : 'disabled'} data-tip="${hasVc ? 'Windows 11 Voice Clarity (VocaEffectPack) — toggled via Disable_SysFx.' : 'Voice Clarity is not registered on this endpoint.'}">
+                ${I_VC}<span class="fx-card-meta"><span class="fx-card-name">Voice Clarity</span><span class="fx-card-state">${hasVc ? (apoOn ? 'ON' : 'OFF') : 'N/A'}</span></span>
+              </button>
+              <button type="button" class="fx-card ${hasAgc && ep.micAgcEnabled ? 'on-amber' : (hasAgc ? 'off-ok' : '')}" id="epMicAgcBtn" ${hasAgc ? '' : 'disabled'} data-tip="${hasAgc ? 'Hardware KS Auto-Gain Control (IAudioAutoGainControl).' : 'Driver does not expose IAudioAutoGainControl.'}">
+                ${I_AGC}<span class="fx-card-meta"><span class="fx-card-name">HW AGC</span><span class="fx-card-state">${hasAgc ? (ep.micAgcEnabled ? 'ON' : 'OFF') : 'N/A'}</span></span>
+              </button>
+              <button type="button" class="fx-card ${hasLoud && ep.micLoudnessEnabled ? 'on-amber' : (hasLoud ? 'off-ok' : '')}" id="epMicLoudBtn" ${hasLoud ? '' : 'disabled'} data-tip="${hasLoud ? 'Hardware KS Loudness (IAudioLoudness).' : 'Driver does not expose IAudioLoudness.'}">
+                ${I_LOUD}<span class="fx-card-meta"><span class="fx-card-name">HW Loudness</span><span class="fx-card-state">${hasLoud ? (ep.micLoudnessEnabled ? 'ON' : 'OFF') : 'N/A'}</span></span>
+              </button>
+              <button type="button" class="fx-card ${ep.allowExclusiveMode ? 'on-cyan' : ''}" id="fxCardExclABtn" data-tip="Allow Exclusive Mode (Ex.A) so apps can bypass audiodg.exe.">
+                ${I_LOCK}<span class="fx-card-meta"><span class="fx-card-name">Exclusive (Ex.A)</span><span class="fx-card-state">${ep.allowExclusiveMode ? 'ON' : 'OFF'}</span></span>
+              </button>
+              <button type="button" class="fx-card ${ep.exclusiveModePriority ? 'on-violet' : ''}" id="fxCardExclPBtn" data-tip="Give Exclusive Mode streams priority over Shared Mode.">
+                ${I_BOLT}<span class="fx-card-meta"><span class="fx-card-name">Excl Priority</span><span class="fx-card-state">${ep.exclusiveModePriority ? 'ON' : 'OFF'}</span></span>
+              </button>
+              <button type="button" class="fx-card ${duckOn ? 'on-amber' : 'off-ok'}" id="fxCardDuckBtn" data-tip="Windows Communications Ducking (global HKCU setting).">
+                ${I_DUCK}<span class="fx-card-meta"><span class="fx-card-name">Win Ducking</span><span class="fx-card-state">${duckOn ? `ON (Mode ${sc.duckingPreference})` : 'OFF'}</span></span>
+              </button>
+              <button type="button" class="fx-card ${monoOn ? 'on-violet' : 'off-ok'}" id="fxCardMonoBtn" data-tip="Windows Accessibility Mono Mix (global HKCU setting).">
+                ${I_MONO}<span class="fx-card-meta"><span class="fx-card-name">Mono Mix</span><span class="fx-card-state">${monoOn ? 'MONO' : 'STEREO'}</span></span>
+              </button>
             </div>
-            <div class="ctrl-row" style="border-top:1px solid rgba(35,48,70,0.45);padding-top:6px">
-              <label data-tip="Controls Windows 11 Settings → Audio enhancements ('Off' vs 'Device Default Effects') via IPolicyConfig Disable_SysFx.">Win11 Effects / Voice Clarity</label>
-              <span class="tag ${ep.disableSysFx === true ? 'capture' : (fxTypes.length ? 'warn' : '')}">${esc(winFxLabel)}</span>
-            </div>
-            ${fxTypes.length ? `<div class="mono dim" style="font-size:10px">Detected FX: ${esc(fxTypes.join(' · '))}</div>` : ''}
-            ${ep.dataFlow === 'Capture' ? `
-            <div style="border-top:1px solid rgba(35,48,70,0.45);padding-top:7px;display:flex;flex-direction:column;gap:6px">
-              <button type="button" class="ctrl-btn raw-mic-btn" id="epRawMicBtn" data-tip="1-click Raw Mic Mode: Disables SysFx &amp; Windows 11 Voice Clarity (VocaEffectPack), disables Windows Communications Ducking, enables Exclusive Bypass (Ex.A + Priority), and turns off Hardware KS AGC &amp; Loudness if exposed.">Raw Mic Mode (Bypass All Mic Effects)</button>
-              <div class="ctrl-btn-row">
-                ${ep.micAgcEnabled !== undefined && ep.micAgcEnabled !== null
-                  ? `<button type="button" class="ctrl-btn ${ep.micAgcEnabled ? 'warn' : 'active'}" id="epMicAgcBtn">HW AGC: ${ep.micAgcEnabled ? 'ON (Click to OFF)' : 'OFF'}</button>`
-                  : `<span class="tag" data-tip="Driver does not expose IAudioAutoGainControl on its KS topology.">HW AGC: Not Exposed</span>`}
-                ${ep.micLoudnessEnabled !== undefined && ep.micLoudnessEnabled !== null
-                  ? `<button type="button" class="ctrl-btn ${ep.micLoudnessEnabled ? 'warn' : 'active'}" id="epMicLoudBtn">HW Loudness: ${ep.micLoudnessEnabled ? 'ON (Click to OFF)' : 'OFF'}</button>`
-                  : ''}
-              </div>
-            </div>` : ''}
-            <div class="insp-note"><strong>Not possible in Windows:</strong> Proprietary Driver/Hardware DSP inside closed-source <code>.sys</code> drivers (Intel SST, Realtek) or Bluetooth headset firmware has no universal bypass API. For <code>audiodg.exe</code>, individual apps must choose Exclusive/KS mode.</div>
+            <button type="button" class="fx-all-btn" id="${ep.dataFlow === 'Capture' ? 'epRawMicBtn' : 'epRawOutAllBtn'}">
+              ${I_SHIELD}<span>${ep.dataFlow === 'Capture' ? 'Bypass ALL Mic Effects at Once (Raw Mic)' : 'Bypass ALL Output Effects at Once (Raw)'}</span>
+            </button>
+            ${fxTypes.length ? `<div class="mono dim" style="font-size:10px">Registered FX: ${esc(fxTypes.join(' · '))}</div>` : ''}
+            <div class="insp-note">Proprietary DSP inside closed-source <code>.sys</code> drivers / BT firmware has no Windows bypass API.</div>
           </div>
         </div>`;
       }
@@ -3656,6 +3873,30 @@
       document.getElementById('epRawMicBtn')?.addEventListener('click', () => {
         postCmd('bypassAllMicEffects', { endpointId: ep.id });
       });
+      document.getElementById('epRawOutAllBtn')?.addEventListener('click', () => {
+        postCmd('setSysFxEnabled', { endpointId: ep.id, enabled: false });
+        postCmd('prepareExclusiveBypass', { endpointId: ep.id });
+      });
+      document.getElementById('fxCardApoBtn')?.addEventListener('click', () => {
+        postCmd('setSysFxEnabled', { endpointId: ep.id, enabled: ep.disableSysFx === true });
+      });
+      document.getElementById('fxCardVcBtn')?.addEventListener('click', () => {
+        postCmd('setSysFxEnabled', { endpointId: ep.id, enabled: ep.disableSysFx === true });
+      });
+      document.getElementById('fxCardExclABtn')?.addEventListener('click', () => {
+        postCmd('setExclusiveMode', { endpointId: ep.id, allow: !ep.allowExclusiveMode });
+      });
+      document.getElementById('fxCardExclPBtn')?.addEventListener('click', () => {
+        postCmd('setExclusiveMode', { endpointId: ep.id, priority: !ep.exclusiveModePriority });
+      });
+      document.getElementById('fxCardDuckBtn')?.addEventListener('click', () => {
+        const cur = state.snapshot.systemConfig?.duckingPreference ?? 3;
+        postCmd('setSystemAudio', { setting: 'ducking', value: String(cur === 3 ? 2 : 3) });
+      });
+      document.getElementById('fxCardMonoBtn')?.addEventListener('click', () => {
+        const cur = !!state.snapshot.systemConfig?.monoMixEnabled;
+        postCmd('setSystemAudio', { setting: 'monomix', value: cur ? 'false' : 'true' });
+      });
       document.getElementById('epMicAgcBtn')?.addEventListener('click', () => {
         postCmd('setMicAgc', { endpointId: ep.id, enabled: !ep.micAgcEnabled });
       });
@@ -3693,28 +3934,55 @@
             </div>
           </div>
         </div>` +
-        (s.processId > 0 ? `<div class="insp-group">
-          <div class="insp-group-title" data-tip="Per-app Windows Output & Input endpoint override via IAudioPolicyConfigFactory (same API as Windows 11 Volume Mixer).">Per-App Output &amp; Input Routing</div>
-          <div class="ctrl-block">
-            <div class="ctrl-row">
-              <label style="min-width:44px">Output</label>
-              <select class="ctrl-select" id="sessOutSelect">
-                <option value="" ${curOut === '' ? 'selected' : ''}>System Default Output</option>
-                ${outEps.map(e => `<option value="${esc(e.id)}" ${curOut === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
-              </select>
-              <button type="button" class="ctrl-btn" id="sessOutResetBtn" title="Reset Output to System Default">↺</button>
+        (s.processId > 0 ? (() => {
+          const effOutEp = outEps.find(e => e.id === curOut) || outEps.find(e => e.isDefaultConsole) || outEps[0];
+          const effInEp = inEps.find(e => e.id === curIn) || inEps.find(e => e.isDefaultConsole) || inEps[0];
+          const I_APO = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.8l1.6 3.7 3.7 1.6-3.7 1.6L8 12.4l-1.6-3.7L2.7 7.1l3.7-1.6z"/></svg>`;
+          const I_VC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.6" y="1.8" width="4.8" height="7.6" rx="2.4"/><path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v2.2"/></svg>`;
+          const I_AGC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 11.5a5.8 5.8 0 1 1 11 0"/><path d="M8 10.5l3.5-4.3"/></svg>`;
+          const I_LOUD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 12.5V9M6 12.5V6.5M9.5 12.5V4M13 12.5V2"/></svg>`;
+          const I_LOCK = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.2" y="7" width="9.6" height="6.8" rx="1.5"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/></svg>`;
+          const I_BOLT = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 1.5L3 9h4.8L7 14.5 13 7H8.2z"/></svg>`;
+          const I_SHIELD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.6l5.4 2.2v3.7c0 3.4-2.3 5.8-5.4 6.9-3.1-1.1-5.4-3.5-5.4-6.9V3.8z"/></svg>`;
+          const outFxBar = effOutEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:0;margin-top:2px">
+            <button type="button" class="fx-chip ${effOutEp.disableSysFx !== true ? 'on-amber' : ''}" data-s-fx="sysfx" data-ep="${esc(effOutEp.id)}" data-cur="${effOutEp.disableSysFx === true ? 1 : 0}" data-tip="Output APO/SysFx">${I_APO}APO</button>
+            <button type="button" class="fx-chip ${effOutEp.allowExclusiveMode ? 'on-cyan' : ''}" data-s-fx="exclA" data-ep="${esc(effOutEp.id)}" data-cur="${effOutEp.allowExclusiveMode ? 1 : 0}" data-tip="Output Allow Exclusive (Ex.A)">${I_LOCK}Ex.A</button>
+            <button type="button" class="fx-chip ${effOutEp.exclusiveModePriority ? 'on-violet' : ''}" data-s-fx="exclP" data-ep="${esc(effOutEp.id)}" data-cur="${effOutEp.exclusiveModePriority ? 1 : 0}" data-tip="Output Exclusive Priority (Ex.P)">${I_BOLT}Ex.P</button>
+            <button type="button" class="fx-chip raw-all" data-s-fx="rawOut" data-ep="${esc(effOutEp.id)}" data-tip="Bypass ALL Output effects on '${esc(effOutEp.friendlyName)}'">${I_SHIELD}Raw</button>
+          </div>` : '';
+          const inFxBar = effInEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:0;margin-top:2px">
+            <button type="button" class="fx-chip ${effInEp.disableSysFx !== true ? 'on-amber' : ''}" data-s-fx="sysfx" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}" data-tip="Mic APO/SysFx">${I_APO}APO</button>
+            <button type="button" class="fx-chip ${effInEp.hasVoiceClarityApo && effInEp.disableSysFx !== true ? 'on-amber' : ''}" ${effInEp.hasVoiceClarityApo ? `data-s-fx="sysfx" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}"` : 'disabled'} data-tip="Voice Clarity">${I_VC}VC</button>
+            <button type="button" class="fx-chip ${effInEp.micAgcEnabled === true ? 'on-amber' : ''}" ${effInEp.micAgcEnabled !== undefined && effInEp.micAgcEnabled !== null ? `data-s-fx="agc" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.micAgcEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW AGC">${I_AGC}AGC</button>
+            <button type="button" class="fx-chip ${effInEp.micLoudnessEnabled === true ? 'on-amber' : ''}" ${effInEp.micLoudnessEnabled !== undefined && effInEp.micLoudnessEnabled !== null ? `data-s-fx="loud" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.micLoudnessEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW Loudness">${I_LOUD}Loud</button>
+            <button type="button" class="fx-chip ${effInEp.allowExclusiveMode ? 'on-cyan' : ''}" data-s-fx="exclA" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.allowExclusiveMode ? 1 : 0}" data-tip="Mic Exclusive Allowed">${I_LOCK}Ex.A</button>
+            <button type="button" class="fx-chip raw-all" data-s-fx="rawIn" data-ep="${esc(effInEp.id)}" data-tip="Bypass ALL Mic effects on '${esc(effInEp.friendlyName)}'">${I_SHIELD}Raw</button>
+          </div>` : '';
+          return `<div class="insp-group">
+            <div class="insp-group-title" data-tip="Per-app Windows Output & Input endpoint override via IAudioPolicyConfigFactory (same API as Windows 11 Volume Mixer).">Per-App Output &amp; Input Routing + Bypass</div>
+            <div class="ctrl-block">
+              <div class="ctrl-row">
+                <label style="min-width:44px">Output</label>
+                <select class="ctrl-select" id="sessOutSelect">
+                  <option value="" ${curOut === '' ? 'selected' : ''}>System Default Output</option>
+                  ${outEps.map(e => `<option value="${esc(e.id)}" ${curOut === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+                </select>
+                <button type="button" class="ctrl-btn" id="sessOutResetBtn" title="Reset Output to System Default">↺</button>
+              </div>
+              ${outFxBar}
+              <div class="ctrl-row" style="margin-top:4px">
+                <label style="min-width:44px">Input</label>
+                <select class="ctrl-select" id="sessInSelect">
+                  <option value="" ${curIn === '' ? 'selected' : ''}>System Default Input</option>
+                  ${inEps.map(e => `<option value="${esc(e.id)}" ${curIn === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+                </select>
+                <button type="button" class="ctrl-btn" id="sessInResetBtn" title="Reset Input to System Default">↺</button>
+              </div>
+              ${inFxBar}
+              <div class="insp-note">Changes apply immediately for most Windows apps (saved permanently in Windows policy).</div>
             </div>
-            <div class="ctrl-row">
-              <label style="min-width:44px">Input</label>
-              <select class="ctrl-select" id="sessInSelect">
-                <option value="" ${curIn === '' ? 'selected' : ''}>System Default Input</option>
-                ${inEps.map(e => `<option value="${esc(e.id)}" ${curIn === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
-              </select>
-              <button type="button" class="ctrl-btn" id="sessInResetBtn" title="Reset Input to System Default">↺</button>
-            </div>
-            <div class="insp-note">Changes apply immediately for most Windows apps (some apps re-open streams on next playback/call).</div>
-          </div>
-        </div>` : '') +
+          </div>`;
+        })() : '') +
         kvGroup('Application Process', [
           ['Process Name', s.processName],
           ['PID', String(s.processId)],
@@ -3759,6 +4027,23 @@
       });
       document.getElementById('sessInResetBtn')?.addEventListener('click', () => {
         postCmd('setAppEndpoint', { pid: s.processId, flow: 'Capture', endpointId: '' });
+      });
+      inspBody.querySelectorAll('button[data-s-fx]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const epId = btn.dataset.ep;
+          const act = btn.dataset.sFx;
+          if (act === 'sysfx') postCmd('setSysFxEnabled', { endpointId: epId, enabled: btn.dataset.cur === '1' });
+          else if (act === 'exclA') postCmd('setExclusiveMode', { endpointId: epId, allow: btn.dataset.cur !== '1' });
+          else if (act === 'exclP') postCmd('setExclusiveMode', { endpointId: epId, priority: btn.dataset.cur !== '1' });
+          else if (act === 'agc') postCmd('setMicAgc', { endpointId: epId, enabled: btn.dataset.cur !== '1' });
+          else if (act === 'loud') postCmd('setMicLoudness', { endpointId: epId, enabled: btn.dataset.cur !== '1' });
+          else if (act === 'rawOut') {
+            postCmd('setSysFxEnabled', { endpointId: epId, enabled: false });
+            postCmd('prepareExclusiveBypass', { endpointId: epId });
+          } else if (act === 'rawIn') {
+            postCmd('bypassAllMicEffects', { endpointId: epId });
+          }
+        });
       });
     }
     else if (refType === 'KernelDevice') {

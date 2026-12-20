@@ -1363,3 +1363,83 @@ button[data-tip], .ctrl-btn[data-tip], .tab[data-tip], .pill[data-tip] { cursor:
   font-weight: 600;
 }
 .raw-mic-btn:hover { background: rgba(52, 211, 153, 0.28); }
+
+/* Minimalist Per-Effect Icon Chips (Expanded Node Cards & Inspector) */
+.node-fx-bar {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.16);
+}
+.fx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  border: 1px solid rgba(51, 71, 102, 0.65);
+  background: rgba(10, 16, 27, 0.9);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.fx-chip svg { width: 10px; height: 10px; flex-shrink: 0; }
+.fx-chip:hover:not(:disabled) { border-color: var(--border-bright); color: #fff; }
+.fx-chip.on-amber { border-color: rgba(251, 191, 36, 0.55); background: rgba(251, 191, 36, 0.12); color: #fde68a; }
+.fx-chip.on-cyan { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.12); color: #7dd3fc; }
+.fx-chip.on-violet { border-color: rgba(167, 139, 250, 0.55); background: rgba(167, 139, 250, 0.12); color: #ddd6fe; }
+.fx-chip.raw-all { border-color: rgba(52, 211, 153, 0.62); background: rgba(52, 211, 153, 0.14); color: #6ee7b7; margin-left: auto; }
+.fx-chip.raw-all:hover { background: rgba(52, 211, 153, 0.26); }
+.fx-chip:disabled { opacity: 0.36; cursor: not-allowed; }
+
+.fx-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.fx-card {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(40, 55, 80, 0.85);
+  background: #0b111d;
+  color: var(--text-dim);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s;
+}
+.fx-card svg { width: 14px; height: 14px; flex-shrink: 0; }
+.fx-card:hover:not(:disabled) { border-color: var(--border-bright); background: #10192b; color: #fff; }
+.fx-card.on-amber { border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.09); color: #fde68a; }
+.fx-card.on-cyan { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.09); color: #7dd3fc; }
+.fx-card.on-violet { border-color: rgba(167, 139, 250, 0.5); background: rgba(167, 139, 250, 0.09); color: #ddd6fe; }
+.fx-card.off-ok { border-color: rgba(52, 211, 153, 0.32); color: #94a3b8; }
+.fx-card:disabled { opacity: 0.38; cursor: not-allowed; }
+.fx-card-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.fx-card-name { font-size: 10.5px; font-weight: 600; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fx-card-state { font-family: var(--mono); font-size: 9px; opacity: 0.85; }
+.fx-all-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(52, 211, 153, 0.6);
+  background: rgba(52, 211, 153, 0.14);
+  color: #a7f3d0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fx-all-btn svg { width: 13px; height: 13px; }
+.fx-all-btn:hover { background: rgba(52, 211, 153, 0.25); }

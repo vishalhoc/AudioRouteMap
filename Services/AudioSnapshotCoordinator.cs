@@ -31,6 +31,36 @@ internal sealed class AudioSnapshotCoordinator
         }
     }
 
+    public void ReleaseMemory()
+    {
+        lock (_sync)
+        {
+            _lastFullSnapshot = null;
+            _apoCollector.ClearCache();
+            _coreAudioCollector.ClearStaticCache();
+        }
+    }
+
+    /// <summary>
+    /// Ultra-lightweight snapshot for the System Tray Quick Mixer:
+    /// skips graph building, registry dumps, APO scans, legacy APIs, kernel devices, and DLL module inspection.
+    /// </summary>
+    public AudioSnapshot CollectTraySnapshot()
+    {
+        lock (_sync)
+        {
+            var (endpoints, sessions) = _coreAudioCollector.CollectTrayLightweight();
+            var systemConfig = SystemAudioConfigService.Collect();
+            return new AudioSnapshot
+            {
+                TimestampUtc = DateTime.UtcNow,
+                Endpoints = endpoints,
+                Sessions = sessions,
+                SystemConfig = systemConfig
+            };
+        }
+    }
+
     public AudioSnapshot CollectFullSnapshot(bool clearCaches = false)
     {
         lock (_sync)
