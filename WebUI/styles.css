@@ -1492,12 +1492,13 @@ button[data-tip], .ctrl-btn[data-tip], .tab[data-tip], .pill[data-tip] { cursor:
   margin-top: 5px;
 }
 .dev-group-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 6px;
+  padding: 3px 8px;
   border-radius: 5px;
-  background: rgba(10, 16, 27, 0.65);
+  background: rgba(10, 16, 27, 0.72);
   border: 1px solid rgba(35, 48, 70, 0.55);
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
@@ -1511,6 +1512,56 @@ button[data-tip], .ctrl-btn[data-tip], .tab[data-tip], .pill[data-tip] { cursor:
   background: rgba(56, 189, 248, 0.18);
   border-color: rgba(56, 189, 248, 0.78);
 }
+.dev-row-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dev-row-expanded {
+  background: rgba(14, 22, 38, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  border-top: none;
+  border-radius: 0 0 7px 7px;
+  padding: 7px 8px 8px;
+  margin-top: -3px;
+}
+.dev-group-card.has-expanded-row {
+  width: 318px !important;
+  transform: translateX(-25px);
+  z-index: 25;
+  border-color: rgba(56, 189, 248, 0.72);
+}
+.row-port {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: #0c1322;
+  border: 1.5px solid #475569;
+  cursor: crosshair;
+  z-index: 32;
+  opacity: 0;
+  transition: opacity 0.12s, transform 0.12s, background 0.12s;
+}
+.row-port.in-port { left: -12px; border-color: #34d399; }
+.row-port.out-port { right: -12px; border-color: #a78bfa; }
+.dev-group-row:hover .row-port,
+.app-stack-row:hover .row-port,
+.dev-group-row.row-active .row-port,
+.wiring-active .row-port {
+  opacity: 1;
+}
+.row-port:hover { transform: translateY(-50%) scale(1.45); background: #a78bfa; }
+.row-port.in-port:hover { background: #34d399; }
+.dev-group-row.drop-ready-row,
+.app-stack-row.drop-ready-row {
+  outline: 2px solid #a78bfa;
+  background: rgba(167, 139, 250, 0.18) !important;
+}
+.app-stack-row { position: relative; }
 .dev-row-dot {
   width: 6px;
   height: 6px;

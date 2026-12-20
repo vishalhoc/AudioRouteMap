@@ -437,6 +437,7 @@
 
   document.getElementById('closeInspectorBtn').addEventListener('click', () => {
     state.selectedNodeId = null;
+    state.selectedGroupItemId = null;
     state.selectedEdgeId = null;
     state.selectedInspect = null;
     state.selectedRowKey = '';
@@ -669,8 +670,9 @@
     if (isPanning) {
       isPanning = false;
       mapViewport.classList.remove('panning');
-      if (!panMoved && (state.selectedNodeId || state.selectedEdgeId || state.selectedInspect)) {
+      if (!panMoved && (state.selectedNodeId || state.selectedGroupItemId || state.selectedEdgeId || state.selectedInspect)) {
         state.selectedNodeId = null;
+        state.selectedGroupItemId = null;
         state.selectedEdgeId = null;
         state.selectedInspect = null;
         inspector.classList.add('collapsed');
@@ -1017,7 +1019,7 @@
     });
 
     // Merge multiple sessions of the SAME application (by PID or System Sounds) into ONE clean App card
-    if (state.groupByApp && !state.groupApps) {
+    if (state.groupByApp || state.groupApps) {
       const pidGroups = new Map();
       const nodeToPidKey = new Map();
       const keptNodes = [];
@@ -1036,7 +1038,6 @@
           keptNodes.push(list[0]);
           continue;
         }
-        // Choose the most active/live session as the primary reference for controls
         const sorted = [...list].sort((a, b) => (b.peakLevel || 0) - (a.peakLevel || 0) || (b.isActiveSignal ? 1 : 0) - (a.isActiveSignal ? 1 : 0));
         const primary = sorted[0];
         const anyLive = list.some(x => x.hasLiveAudio);
@@ -1103,6 +1104,15 @@
       }
 
       for (const grp of appGroups.values()) {
+        // Deduplicate multiple sessions of the same PID inside one endpoint group card
+        const dedupByPid = new Map();
+        for (const entry of grp.apps) {
+          const pk = (entry.sess.isSystemSounds || entry.sess.processId === 0) ? 'SYS' : `P${entry.sess.processId}`;
+          const prev = dedupByPid.get(pk);
+          if (!prev || entry.node.peakLevel > prev.node.peakLevel || (entry.node.isActiveSignal && !prev.node.isActiveSignal))
+            dedupByPid.set(pk, entry);
+        }
+        grp.apps = [...dedupByPid.values()];
         if (grp.apps.length <= 1) {
           const single = grp.apps[0].node;
           appToGroup.delete(single.id);
@@ -1136,14 +1146,17 @@
 
       const remappedEdges = new Map();
       for (const e of edges) {
+        const origF = e._origFromId || e.fromId;
+        const origT = e._origToId || e.toId;
         const fid = appToGroup.get(e.fromId) || e.fromId;
         const tid = appToGroup.get(e.toId) || e.toId;
         if (fid === tid) continue;
-        const rKey = `${fid}->${tid}|${e.kind}`;
-        if (!remappedEdges.has(rKey)) {
-          remappedEdges.set(rKey, { ...e, id: rKey, fromId: fid, toId: tid });
+        // Preserve per-row origin/target ID so wires attach EXACTLY to each individual row inside the group!
+        const rk = `${origF}->${origT}|${e.kind}`;
+        if (!remappedEdges.has(rk)) {
+          remappedEdges.set(rk, { ...e, id: rk, fromId: fid, toId: tid, _origFromId: origF, _origToId: origT });
         } else {
-          const ex = remappedEdges.get(rKey);
+          const ex = remappedEdges.get(rk);
           if (e.isActiveSignal) ex.isActiveSignal = true;
           if (e.hasLiveAudio) ex.hasLiveAudio = true;
         }
@@ -1244,12 +1257,15 @@
 
       const remappedEdges = new Map();
       for (const e of edges) {
+        const origF = e._origFromId || e.fromId;
+        const origT = e._origToId || e.toId;
         const fid = nodeToBucket.get(e.fromId) || e.fromId;
         const tid = nodeToBucket.get(e.toId) || e.toId;
         if (fid === tid) continue;
-        const rk = `${fid}->${tid}|${e.kind}`;
+        // Keep distinct row-level wire connections so every inner node connects to its exact row!
+        const rk = `${origF}->${origT}|${e.kind}`;
         if (!remappedEdges.has(rk)) {
-          remappedEdges.set(rk, { ...e, id: rk, fromId: fid, toId: tid });
+          remappedEdges.set(rk, { ...e, id: rk, fromId: fid, toId: tid, _origFromId: origF, _origToId: origT });
         } else {
           const ex = remappedEdges.get(rk);
           if (e.isActiveSignal) ex.isActiveSignal = true;
@@ -1315,7 +1331,7 @@
     const selNodeObj = state.selectedNodeId ? nodes.find(x => x.id === state.selectedNodeId) : null;
     const selDigest = selNodeObj ? `${selNodeObj.subtitle}|${selNodeObj.metrics?.Muted}|${selNodeObj.metrics?.AllowExclusive}|${selNodeObj.metrics?.ExclusiveInUse}|${selNodeObj.metrics?.SysFx}|${selNodeObj.metrics?.IsDefaultDevice}|${selNodeObj.metrics?.IsDefaultComms}|${selNodeObj.badge}|${selNodeObj.healthLevel || ''}` : '';
     const multiSig = [...state.selectedMultiIds].sort().join(',');
-    const layoutSig = `${state.selectedNodeId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
+    const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
     if (state._lastMapSig === layoutSig && nodesLayer.children.length === nodes.length) {
       state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
       state._mapEdgesById = new Map(edges.map(x => [x.id, x]));
@@ -1686,18 +1702,27 @@
         : n.subtitle;
 
       if (n.category === 'AppGroup') {
+        const hasExpRow = (n._groupedApps || []).some(({ node: an }) => state.selectedGroupItemId === an.id);
         const rowsHtml = (n._groupedApps || []).map(({ node: an, sess }) => {
           const dotCls = an.hasLiveAudio ? 'live' : (an.isActiveSignal ? 'stream' : '');
+          const isRowExp = state.selectedGroupItemId === an.id;
           const tip = `${sess.processName} (PID ${sess.processId}) · ${(sess.detectedAudioApis || []).join(', ')} · Vol ${Math.round(sess.volumeScalar * 100)}%${an.metrics?.Peak ? ` · ${an.metrics.Peak}` : ''}`;
-          return `<div class="app-stack-row" data-stack-sess="${esc(sess.key)}" data-tip="${esc(tip)}">
-            <span class="app-stack-dot ${dotCls}"></span>
-            <span class="app-stack-name">${esc(sess.processName)}</span>
-            <button type="button" class="app-stack-mute ${sess.isMuted ? 'muted' : ''}" data-q-sess-mute="${esc(sess.key)}" data-cur="${sess.isMuted ? 1 : 0}" title="${sess.isMuted ? 'Unmute' : 'Mute'} ${esc(sess.processName)}">M</button>
+          const rowPorts = state.snapshot?.plugins?.enabled
+            ? `<span class="port-handle row-port in-port" data-port-node="${esc(an.id)}" data-port-dir="in" title="Drop wire into ${esc(sess.processName)}"></span><span class="port-handle row-port out-port" data-port-node="${esc(an.id)}" data-port-dir="out" title="Drag wire from ${esc(sess.processName)}"></span>`
+            : '';
+          return `<div class="dev-row-wrap">
+            <div class="app-stack-row ${isRowExp ? 'row-active' : ''}" data-stack-sess="${esc(sess.key)}" data-row-node-id="${esc(an.id)}" data-tip="${esc(tip)}">
+              ${rowPorts}
+              <span class="app-stack-dot ${dotCls}"></span>
+              <span class="app-stack-name">${esc(sess.processName)}</span>
+              <button type="button" class="app-stack-mute ${sess.isMuted ? 'muted' : ''}" data-q-sess-mute="${esc(sess.key)}" data-cur="${sess.isMuted ? 1 : 0}" title="${sess.isMuted ? 'Unmute' : 'Mute'} ${esc(sess.processName)}">M</button>
+            </div>
+            ${isRowExp ? `<div class="dev-row-expanded">${buildExpandedDetailsHtml(an)}</div>` : ''}
           </div>`;
         }).join('');
-        return `<div class="node-card ${flowCls} ${sigCls} ${expCls}"
+        return `<div class="node-card dev-group-card ${flowCls} ${sigCls} ${hasExpRow ? 'has-expanded-row' : (isExpanded ? 'selected' : '')}"
                      data-id="${esc(n.id)}"
-                     style="left:${pos.x}px;top:${pos.y}px;height:${pos.h}px">
+                     style="left:${pos.x}px;top:${pos.y}px;min-height:${pos.h}px">
           <div class="node-top">
             <div class="node-title" title="${esc(n.title)}">${esc(n.title)}</div>
             <div class="node-badge ${badgeCls}">${esc(n.badge)}</div>
@@ -1707,29 +1732,40 @@
       }
 
       if (n.category === 'DeviceGroup') {
+        const hasExpRow = (n._groupedItems || []).some(it => state.selectedGroupItemId === it.id);
         const rowsHtml = (n._groupedItems || []).map(it => {
           const dCls = it.healthLevel === 'error' ? 'error' : (it.hasLiveAudio ? 'live' : (it.healthLevel === 'warn' ? 'warn' : (it.isActiveSignal ? 'stream' : '')));
-          const shortName = it.title
-            .replace(/^Voicemeeter\s+/i, 'VM ')
-            .replace(/\s*\(VB-Audio [^)]+\)$/i, '')
-            .replace(/^Speaker\s*·\s*/i, '')
-            .replace(/^LineConnector\s*·\s*/i, '');
+          const epHint = (it.subtitle || '').split('·')[0].trim().replace(/\s*\(VB-Audio [^)]+\)$/i, '').replace(/^Voicemeeter\s+/i, 'VM ');
+          let shortName;
+          if (it.layer === 1) {
+            const apiTag = it.category === 'WASAPI' ? 'WASAPI' : (it.category === 'DirectSound' ? 'DS' : it.title.replace('MME waveOut', 'MME').replace('MME waveIn', 'MME'));
+            shortName = `${apiTag} · ${epHint || it.title}`;
+          } else {
+            shortName = it.title
+              .replace(/^Voicemeeter\s+/i, 'VM ')
+              .replace(/\s*\(VB-Audio [^)]+\)$/i, '')
+              .replace(/^Speaker\s*·\s*/i, '')
+              .replace(/^LineConnector\s*·\s*/i, '');
+          }
           const metaTxt = it.category === 'KSTopology' ? (it.badge || '').replace(' KS parts', 'p')
-            : (it.metrics?.SR || it.metrics?.Version || it.badge || '');
-          const selCls = state.selectedGroupItemId === it.id ? 'row-active' : '';
-          return `<div class="dev-group-row ${selCls}" data-dg-ref-type="${esc(it.refType)}" data-dg-ref-id="${esc(it.refId)}" data-dg-node-id="${esc(it.id)}" data-tip="${esc(`${it.title}\n${it.subtitle}`)}">
-            <span class="dev-row-dot ${dCls}"></span>
-            <span class="dev-row-name">${esc(shortName)}</span>
-            <span class="dev-row-meta">${esc(metaTxt)}</span>
+            : (it.layer === 1 ? '' : (it.metrics?.SR || it.metrics?.Version || it.badge || ''));
+          const isRowExp = state.selectedGroupItemId === it.id;
+          const rowPorts = state.snapshot?.plugins?.enabled
+            ? `<span class="port-handle row-port in-port" data-port-node="${esc(it.id)}" data-port-dir="in" title="Drop Plugin Output into ${esc(shortName)}"></span><span class="port-handle row-port out-port" data-port-node="${esc(it.id)}" data-port-dir="out" title="Drag wire from ${esc(shortName)} to Plugin Input"></span>`
+            : '';
+          return `<div class="dev-row-wrap">
+            <div class="dev-group-row ${isRowExp ? 'row-active' : ''}" data-dg-ref-type="${esc(it.refType)}" data-dg-ref-id="${esc(it.refId)}" data-dg-node-id="${esc(it.id)}" data-row-node-id="${esc(it.id)}" data-tip="${esc(`${it.title}\n${it.subtitle}`)}">
+              ${rowPorts}
+              <span class="dev-row-dot ${dCls}"></span>
+              <span class="dev-row-name">${esc(shortName)}</span>
+              ${metaTxt ? `<span class="dev-row-meta">${esc(metaTxt)}</span>` : ''}
+            </div>
+            ${isRowExp ? `<div class="dev-row-expanded">${buildExpandedDetailsHtml(it)}</div>` : ''}
           </div>`;
         }).join('');
-        const portsHtml = state.snapshot?.plugins?.enabled
-          ? `<div class="port-handle in-port" data-port-node="${esc(n._groupedItems?.[0]?.id || n.id)}" data-port-dir="in" title="Drop plugin wire here (Input)"></div><div class="port-handle out-port" data-port-node="${esc(n._groupedItems?.[0]?.id || n.id)}" data-port-dir="out" title="Drag wire to a Plugin node"></div>`
-          : '';
-        return `<div class="node-card ${flowCls} ${offCls} ${sigCls} ${healthCls} ${isExpanded ? 'selected' : ''}"
+        return `<div class="node-card dev-group-card ${flowCls} ${offCls} ${sigCls} ${healthCls} ${hasExpRow ? 'has-expanded-row' : (isExpanded ? 'selected' : '')}"
                      data-id="${esc(n.id)}"
                      style="left:${pos.x}px;top:${pos.y}px;min-height:${pos.h}px">
-          ${portsHtml}
           <div class="node-top">
             ${healthDot}
             <div class="node-title" title="${esc(n.title)}">${esc(n.title)}</div>
@@ -1788,6 +1824,24 @@
       if (cursorY + 40 > reflowedMaxH) reflowedMaxH = cursorY + 40;
     }
     maxH = reflowedMaxH;
+
+    // Measure EXACT world Y center of every row inside grouped cards (DeviceGroup & AppGroup)
+    // so every single wire connects EXACTLY to its own row's left/right port!
+    const rowAnchorY = new Map();
+    for (const [cardId, el] of elMap.entries()) {
+      const pos = state.nodePositions.get(cardId);
+      if (!pos) continue;
+      const cardRect = el.getBoundingClientRect();
+      el.querySelectorAll('[data-row-node-id]').forEach(rowEl => {
+        const rid = rowEl.dataset.rowNodeId;
+        if (!rid) return;
+        const rowRect = rowEl.getBoundingClientRect();
+        const relY = state.zoom > 0
+          ? ((rowRect.top + rowRect.height / 2) - cardRect.top) / state.zoom
+          : (rowEl.offsetTop + rowEl.offsetHeight / 2);
+        rowAnchorY.set(rid, pos.y + relY);
+      });
+    }
 
     // Compute distributed left/right port Y coordinates so multi-wire connections never overlap
     const leftGroups = new Map();
@@ -1894,10 +1948,12 @@
       const b = state.nodePositions.get(e.toId);
       if (!a || !b) continue;
       const isRev = a.x > b.x;
+      const rowY1 = e._origFromId ? rowAnchorY.get(e._origFromId) : undefined;
+      const rowY2 = e._origToId ? rowAnchorY.get(e._origToId) : undefined;
       const x1 = isRev ? a.x : a.x + a.w;
-      const y1 = startPortY.get(e.id) ?? (a.y + a.h / 2);
+      const y1 = rowY1 !== undefined ? rowY1 : (startPortY.get(e.id) ?? (a.y + a.h / 2));
       const x2 = isRev ? b.x + b.w + 2 : b.x - 2;
-      const y2 = endPortY.get(e.id) ?? (b.y + b.h / 2);
+      const y2 = rowY2 !== undefined ? rowY2 : (endPortY.get(e.id) ?? (b.y + b.h / 2));
       const hasOpposite = (pairDirs.get(pairKey(e.fromId, e.toId))?.size || 0) > 1;
       const arcOff = hasOpposite ? (isRev ? 18 : -18) : 0;
 
@@ -1973,7 +2029,9 @@
   function clearWireDragPreview() {
     wireLabelsSvg.querySelector('.wire-drag-preview')?.remove();
     nodesLayer.classList.remove('wiring-active');
-    nodesLayer.querySelectorAll('.drop-ready').forEach(el => el.classList.remove('drop-ready'));
+    nodesLayer.querySelectorAll('.drop-ready, .drop-ready-row').forEach(el => {
+      el.classList.remove('drop-ready', 'drop-ready-row');
+    });
     wireDragState = null;
   }
 
@@ -1994,9 +2052,15 @@
       const fromDir = portEl.dataset.portDir; // 'out' or 'in'
       const cardEl = portEl.closest('.node-card');
       const cardId = cardEl?.dataset.id || fromNodeId;
+      const rowEl = portEl.closest('[data-row-node-id]');
       const pos = state.nodePositions.get(cardId);
-      const startX = pos ? (fromDir === 'out' ? pos.x + pos.w : pos.x) : 0;
-      const startY = pos ? (pos.y + pos.h / 2) : 0;
+      let startX = pos ? (fromDir === 'out' ? pos.x + pos.w : pos.x) : 0;
+      let startY = pos ? (pos.y + pos.h / 2) : 0;
+      if (rowEl && cardEl && pos) {
+        const cr = cardEl.getBoundingClientRect();
+        const rr = rowEl.getBoundingClientRect();
+        startY = pos.y + (state.zoom > 0 ? ((rr.top + rr.height / 2) - cr.top) / state.zoom : (rowEl.offsetTop + rowEl.offsetHeight / 2));
+      }
       wireDragState = { fromNodeId, fromDir, cardId, startX, startY };
       nodesLayer.classList.add('wiring-active');
 
@@ -2024,9 +2088,15 @@
     const d = `M ${wireDragState.startX} ${wireDragState.startY} C ${wireDragState.startX + dir * dx} ${wireDragState.startY}, ${pt.x - dir * dx} ${pt.y}, ${pt.x} ${pt.y}`;
     wireLabelsSvg.querySelector('.wire-drag-preview')?.setAttribute('d', d);
 
-    nodesLayer.querySelectorAll('.drop-ready').forEach(el => el.classList.remove('drop-ready'));
-    const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('.node-card');
-    if (under && under.dataset.id !== wireDragState.cardId) {
+    nodesLayer.querySelectorAll('.drop-ready, .drop-ready-row').forEach(el => {
+      el.classList.remove('drop-ready', 'drop-ready-row');
+    });
+    const underEl = document.elementFromPoint(ev.clientX, ev.clientY);
+    const underRow = underEl?.closest?.('[data-row-node-id]');
+    const under = underEl?.closest?.('.node-card');
+    if (underRow && underRow.dataset.rowNodeId !== wireDragState.fromNodeId) {
+      underRow.classList.add('drop-ready-row');
+    } else if (under && under.dataset.id !== wireDragState.cardId) {
       under.classList.add('drop-ready');
     }
   });
@@ -2034,12 +2104,15 @@
   window.addEventListener('mouseup', (ev) => {
     if (!wireDragState) return;
     const drag = wireDragState;
-    const dropCard = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('.node-card');
-    const dropPort = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('.port-handle');
+    const dropEl = document.elementFromPoint(ev.clientX, ev.clientY);
+    const dropCard = dropEl?.closest?.('.node-card');
+    const dropPort = dropEl?.closest?.('.port-handle');
+    const dropRow = dropEl?.closest?.('[data-row-node-id]');
     clearWireDragPreview();
-    if (!dropCard || dropCard.dataset.id === drag.cardId) return;
+    if (!dropCard || (dropCard.dataset.id === drag.cardId && (!dropRow || dropRow.dataset.rowNodeId === drag.fromNodeId))) return;
 
     const targetNodeId = dropPort?.dataset.portNode
+      || dropRow?.dataset.rowNodeId
       || state._mapNodesById?.get(dropCard.dataset.id)?._groupedItems?.[0]?.id
       || dropCard.dataset.id;
 
@@ -2153,13 +2226,18 @@
     const dgRow = ev.target.closest('.dev-group-row');
     if (dgRow) {
       ev.stopPropagation();
-      state.selectedGroupItemId = dgRow.dataset.dgNodeId;
-      nodesLayer.querySelectorAll('.dev-group-row.row-active').forEach(r => r.classList.remove('row-active'));
-      dgRow.classList.add('row-active');
-      const rType = dgRow.dataset.dgRefType;
-      const rId = dgRow.dataset.dgRefId;
-      const origNode = state.snapshot?.graph?.nodes?.find(x => x.id === dgRow.dataset.dgNodeId) || null;
-      inspectReference(rType, rId, origNode);
+      const clickedId = dgRow.dataset.dgNodeId;
+      const isSame = state.selectedGroupItemId === clickedId;
+      state.selectedGroupItemId = isSame ? null : clickedId;
+      state.selectedNodeId = null;
+      state.selectedEdgeId = null;
+      if (!isSame) {
+        const rType = dgRow.dataset.dgRefType;
+        const rId = dgRow.dataset.dgRefId;
+        const origNode = state.snapshot?.graph?.nodes?.find(x => x.id === clickedId) || null;
+        inspectReference(rType, rId, origNode);
+      }
+      renderRoutingMap();
       return;
     }
 
@@ -2167,7 +2245,13 @@
     if (stackRow) {
       ev.stopPropagation();
       const sKey = stackRow.dataset.stackSess;
-      inspectReference('Session', sKey);
+      const rowNodeId = stackRow.dataset.rowNodeId;
+      const isSame = state.selectedGroupItemId === rowNodeId;
+      state.selectedGroupItemId = isSame ? null : rowNodeId;
+      state.selectedNodeId = null;
+      state.selectedEdgeId = null;
+      if (!isSame) inspectReference('Session', sKey);
+      renderRoutingMap();
       return;
     }
 
@@ -2185,6 +2269,7 @@
     }
     const changed = state.selectedNodeId !== id;
     state.selectedNodeId = id;
+    state.selectedGroupItemId = null;
     state.selectedEdgeId = null;
     const node = state._mapNodesById?.get(id);
     if (node) inspectReference(node.refType, node.refId, node);
