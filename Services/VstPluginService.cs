@@ -35,12 +35,16 @@ internal static class VstPluginService
         }
 
         var discovered = ScanPlugins(forceScan);
+        var nodes = s.PluginNodes.ToList();
+        var runtimeStates = VstAudioEngine.Instance.GetAllRuntimeStates(nodes);
         return new PluginSnapshotInfo
         {
             Enabled = true,
+            RunningEngineCount = runtimeStates.Values.Count(r => r.IsRunning),
             SearchPaths = s.VstSearchPaths.ToList(),
             DiscoveredPlugins = discovered,
-            Nodes = s.PluginNodes.ToList()
+            Nodes = nodes,
+            RuntimeStates = runtimeStates
         };
     }
 
@@ -176,8 +180,9 @@ internal static class VstPluginService
         SettingsService.Update(s => s.PluginSupportEnabled = enabled);
         if (!enabled)
         {
+            VstAudioEngine.Instance.StopAll();
             lock (_cacheLock) { _cachedPlugins = null; _cachedPathsSig = ""; }
-            return (true, "Plugin & VST Playground disabled (zero background overhead).");
+            return (true, "Plugin & VST Playground disabled (all engines stopped, zero background overhead).");
         }
         var found = ScanPlugins(force: true);
         return (true, $"Plugin & VST Playground enabled. Found {found.Count} installed VST plugin(s).");
@@ -245,11 +250,15 @@ internal static class VstPluginService
             return (false, "Cannot connect a plugin node directly to itself.");
 
         bool found = false;
+        bool wiringChanged = false;
+        PluginNodeConfig? updatedCopy = null;
         SettingsService.Update(s =>
         {
             var existing = s.PluginNodes.FirstOrDefault(n => n.Id == patch.Id);
             if (existing == null) return;
             found = true;
+            wiringChanged = !string.Equals(existing.InputSourceId, patch.InputSourceId ?? "", StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(existing.OutputTargetId, patch.OutputTargetId ?? "", StringComparison.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(patch.Name)) existing.Name = patch.Name.Trim();
             existing.Enabled = patch.Enabled;
             existing.Bypassed = patch.Bypassed;
@@ -259,13 +268,25 @@ internal static class VstPluginService
             existing.Ratio = Math.Clamp(patch.Ratio, 1f, 20f);
             existing.InputSourceId = patch.InputSourceId ?? "";
             existing.OutputTargetId = patch.OutputTargetId ?? "";
+            updatedCopy = existing;
         });
 
-        return found ? (true, "Plugin node updated & saved.") : (false, "Plugin node not found.");
+        if (found && updatedCopy != null)
+        {
+            if (wiringChanged && VstAudioEngine.Instance.GetAllRuntimeStates(new[] { updatedCopy }).TryGetValue(updatedCopy.Id, out var rs) && rs.IsRunning)
+            {
+                var restart = VstAudioEngine.Instance.StartPipeline(updatedCopy.Id);
+                return restart;
+            }
+            VstAudioEngine.Instance.NotifyNodeUpdated(updatedCopy);
+            return (true, "Plugin node updated & saved.");
+        }
+        return (false, "Plugin node not found.");
     }
 
     public static (bool ok, string message) RemoveNode(string id)
     {
+        VstAudioEngine.Instance.StopPipeline(id);
         bool removed = false;
         string selfGraphId = $"plugin:{id}";
         SettingsService.Update(s =>

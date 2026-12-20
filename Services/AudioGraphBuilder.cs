@@ -967,19 +967,67 @@ internal sealed class AudioGraphBuilder
         }
 
         // 6b. Opt-in VST & DSP Plugin Playground Nodes (Layer 3: zero nodes emitted when disabled)
+        // Strictly honest metering: ONLY show LIVE DSP & output signal when the real audio engine is actively processing!
         if (snap.Plugins?.Enabled == true && snap.Plugins.Nodes.Count > 0)
         {
+            var rtMap = snap.Plugins.RuntimeStates ?? new Dictionary<string, PluginRuntimeState>();
+
             foreach (var p in snap.Plugins.Nodes)
             {
                 string pid = $"plugin:{p.Id}";
                 bool isBypassed = p.Bypassed || !p.Enabled;
+                bool isVst3 = p.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase);
+                rtMap.TryGetValue(p.Id, out var rt);
+                bool engineRunning = rt?.IsRunning == true;
+                string rtStatus = rt?.Status ?? (isVst3 ? "VST3_UNSUPPORTED" : "STOPPED");
+                bool hasError = rtStatus == "ERROR";
+
                 string gainTxt = $"{p.GainDb:+0.#;-0.#;0} dB";
                 string wetTxt = $"{Math.Round(p.WetDry * 100)}% wet";
-                string kindLbl = p.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase) ? "VST3"
+                string kindLbl = isVst3 ? "VST3"
                     : p.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase) ? "VST2"
                     : "DSP FX";
 
-                AddOrGetNode(new GraphNode
+                string badge = engineRunning
+                    ? (isBypassed ? "BYPASS" : "LIVE DSP")
+                    : (hasError ? "ERROR" : (isVst3 ? "VST3 N/A" : (isBypassed ? "BYPASSED" : "STOPPED")));
+
+                string subtitle = engineRunning
+                    ? $"{kindLbl} · {rt!.SampleRate / 1000.0:0.#}kHz · {rt.LatencyMs:0.#}ms · {rt.CpuPct:0.#}% CPU"
+                    : (hasError
+                        ? $"{kindLbl} · Engine stopped (click for details)"
+                        : (isVst3
+                            ? "VST3 discovery-only (use VST2 .dll for live DSP)"
+                            : $"{kindLbl} · {p.ProcessorType} · {gainTxt} · {wetTxt} · Stopped"));
+
+                float outPeak = engineRunning ? rt!.OutputPeak : 0f;
+                bool liveOut = engineRunning && !isBypassed && outPeak > LiveSignalThreshold;
+
+                var metrics = new Dictionary<string, string>
+                {
+                    ["Format"] = kindLbl,
+                    ["Type"] = p.ProcessorType,
+                    ["Gain"] = gainTxt,
+                    ["Wet/Dry"] = wetTxt,
+                    ["Bypassed"] = isBypassed ? "true" : "false",
+                    ["EngineStatus"] = rtStatus,
+                    ["EngineRunning"] = engineRunning ? "true" : "false",
+                    ["InputPeak"] = engineRunning ? FormatDbfs(rt!.InputPeak) : "—",
+                    ["OutputPeak"] = engineRunning ? FormatDbfs(outPeak) : "—",
+                    ["Path"] = p.PluginPath,
+                    ["Input"] = p.InputSourceId,
+                    ["Output"] = p.OutputTargetId
+                };
+                if (engineRunning)
+                {
+                    metrics["SampleRate"] = $"{rt!.SampleRate} Hz";
+                    metrics["Latency"] = $"{rt.LatencyMs:0.#} ms ({rt.BufferFrames}f)";
+                    metrics["CPU"] = $"{rt.CpuPct:0.##}%";
+                }
+                if (!string.IsNullOrWhiteSpace(rt?.Error))
+                    metrics["EngineError"] = rt!.Error;
+
+                var node = AddOrGetNode(new GraphNode
                 {
                     Id = pid,
                     Layer = 3,
@@ -987,56 +1035,43 @@ internal sealed class AudioGraphBuilder
                     Category = "Plugin",
                     Flow = "Bidirectional",
                     Title = p.Name,
-                    Subtitle = $"{p.ProcessorType} · {gainTxt} · {wetTxt}{(isBypassed ? " · BYPASSED" : "")}",
-                    Badge = isBypassed ? "BYPASSED" : kindLbl,
-                    State = isBypassed ? "Disabled" : "Active",
+                    Subtitle = subtitle,
+                    Badge = badge,
+                    State = engineRunning ? (isBypassed ? "Disabled" : "Active") : (hasError ? "Unplugged" : "Inactive"),
+                    IsActiveSignal = engineRunning,
+                    HasLiveAudio = liveOut,
+                    PeakLevel = outPeak,
                     RefType = "PluginNode",
                     RefId = p.Id,
-                    Metrics = new Dictionary<string, string>
-                    {
-                        ["Format"] = kindLbl,
-                        ["Type"] = p.ProcessorType,
-                        ["Gain"] = gainTxt,
-                        ["Wet/Dry"] = wetTxt,
-                        ["Bypassed"] = isBypassed ? "true" : "false",
-                        ["Path"] = p.PluginPath,
-                        ["Input"] = p.InputSourceId,
-                        ["Output"] = p.OutputTargetId
-                    }
+                    HealthLevel = hasError ? "error" : (isVst3 ? "warn" : ""),
+                    Metrics = metrics
                 });
+                if (hasError && !string.IsNullOrWhiteSpace(rt?.Error))
+                    node.HealthIssues.Add(rt.Error);
+                else if (isVst3)
+                    node.HealthIssues.Add("VST3 hosting requires a Steinberg C++ SDK bridge. Load the VST2 (.dll) build for live processing.");
             }
 
-            // Second pass: connect wires (supports Plugin -> Plugin chaining!) & propagate live signal
+            // Second pass: connect honest wires (real DSP flow when running; dashed patchbay when stopped!)
             foreach (var p in snap.Plugins.Nodes)
             {
                 string pid = $"plugin:{p.Id}";
                 bool isBypassed = p.Bypassed || !p.Enabled;
-                bool inActive = false;
-                bool inLive = false;
-                float inPeak = 0f;
+                rtMap.TryGetValue(p.Id, out var rt);
+                bool engineRunning = rt?.IsRunning == true;
+                bool inLive = engineRunning && rt!.InputPeak > LiveSignalThreshold;
+                bool outLive = engineRunning && !isBypassed && rt!.OutputPeak > LiveSignalThreshold;
 
-                if (!string.IsNullOrWhiteSpace(p.InputSourceId) && nodesById.TryGetValue(p.InputSourceId, out var srcNode))
+                if (!string.IsNullOrWhiteSpace(p.InputSourceId) && nodesById.ContainsKey(p.InputSourceId))
                 {
-                    inActive = srcNode.IsActiveSignal;
-                    inLive = srcNode.HasLiveAudio;
-                    inPeak = srcNode.PeakLevel;
-                    AddEdge(p.InputSourceId, pid, "Bidirectional", isBypassed ? "Bypassed" : "Plugin In", inActive, inLive, "PluginIn");
-                }
-
-                if (inActive && !isBypassed && nodesById.TryGetValue(pid, out var pNode))
-                {
-                    pNode.IsActiveSignal = true;
-                    if (inLive)
-                    {
-                        pNode.HasLiveAudio = true;
-                        float gainLin = (float)Math.Pow(10.0, p.GainDb / 20.0);
-                        pNode.PeakLevel = Math.Clamp(inPeak * gainLin, 0f, 1f);
-                    }
+                    string inLbl = engineRunning ? (isBypassed ? "Bypass In" : "Live In") : "Patched (Stopped)";
+                    AddEdge(p.InputSourceId, pid, "Bidirectional", inLbl, engineRunning, inLive, "PluginIn");
                 }
 
                 if (!string.IsNullOrWhiteSpace(p.OutputTargetId) && nodesById.ContainsKey(p.OutputTargetId))
                 {
-                    AddEdge(pid, p.OutputTargetId, "Bidirectional", isBypassed ? "Bypassed" : "Plugin Out", inActive && !isBypassed, inLive && !isBypassed, "PluginOut");
+                    string outLbl = engineRunning ? (isBypassed ? "Bypass Out" : "Live DSP Out") : "Patched (Stopped)";
+                    AddEdge(pid, p.OutputTargetId, "Bidirectional", outLbl, engineRunning, outLive, "PluginOut");
                 }
             }
         }

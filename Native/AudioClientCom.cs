@@ -320,3 +320,49 @@ internal interface IChannelAudioVolume
     [PreserveSig]
     int GetAllVolumes(uint dwCount, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] float[] pfVolumes);
 }
+
+[ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioCaptureClient
+{
+    [PreserveSig]
+    int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+    [PreserveSig]
+    int ReleaseBuffer(uint numFramesRead);
+    [PreserveSig]
+    int GetNextPacketSize(out uint pNumFramesInNextPacket);
+}
+
+[ComImport, Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioRenderClient
+{
+    [PreserveSig]
+    int GetBuffer(uint numFramesRequested, out IntPtr ppData);
+    [PreserveSig]
+    int ReleaseBuffer(uint numFramesWritten, uint dwFlags);
+}
+
+internal static class WasapiConstants
+{
+    public const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
+    public const uint AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000;
+    public const uint AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000;
+    public const uint AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000;
+
+    public const uint AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY = 0x1;
+    public const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
+
+    public const int AUDCLNT_E_DEVICE_IN_USE = unchecked((int)0x8889000A);
+    public const int AUDCLNT_E_UNSUPPORTED_FORMAT = unchecked((int)0x88890008);
+    public const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
+    public const int AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED = unchecked((int)0x8889000E);
+    public const int AUDCLNT_E_WRONG_ENDPOINT_TYPE = unchecked((int)0x88890003);
+
+    public static readonly Guid IID_IAudioCaptureClient = new("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+    public static readonly Guid IID_IAudioRenderClient = new("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
+
+    public const ushort WAVE_FORMAT_PCM = 1;
+    public const ushort WAVE_FORMAT_IEEE_FLOAT = 3;
+    public const ushort WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
+    public static readonly Guid KSDATAFORMAT_SUBTYPE_PCM = new("00000001-0000-0010-8000-00aa00389b71");
+    public static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new("00000003-0000-0010-8000-00aa00389b71");
+}

@@ -19,6 +19,8 @@ public sealed class PluginNodeConfig
     public float Ratio { get; set; } = 4f;
     public string InputSourceId { get; set; } = "";  // e.g. ep:{id} | plugin:{id} | vm:{pid}:{bus}
     public string OutputTargetId { get; set; } = ""; // e.g. ep:{id} | plugin:{id} | vm:{pid}:{bus}
+    public string ChunkBase64 { get; set; } = "";    // Saved VST2 opaque chunk / param snapshot
+    public bool AutoStartEngine { get; set; }
     public Dictionary<string, float> Parameters { get; set; } = new();
 }
 

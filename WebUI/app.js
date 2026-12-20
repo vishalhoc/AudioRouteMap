@@ -1654,11 +1654,26 @@
         const pn = (s.plugins?.nodes || []).find(x => x.id === n.refId);
         if (pn) {
           const isByp = pn.bypassed || !pn.enabled;
-          controlsHtml = `<div class="node-quick-controls">
-            <input type="range" class="ctrl-slider" data-q-plugin-gain="${esc(pn.id)}" min="-60" max="24" step="0.5" value="${pn.gainDb}" data-tip="Adjust plugin node Gain (dB)" />
-            <span class="q-val" data-q-val-for="plug:${esc(pn.id)}">${pn.gainDb}dB</span>
-            <button type="button" class="mini-btn ${isByp ? 'danger active' : ''}" data-q-plugin-bypass="${esc(pn.id)}" data-cur="${isByp ? 1 : 0}">${isByp ? 'Enable' : 'Bypass'}</button>
-            <button type="button" class="mini-btn danger" data-q-plugin-del="${esc(pn.id)}" title="Remove plugin node from map">×</button>
+          const rt = s.plugins?.runtimeStates?.[pn.id] || {};
+          const isRun = !!rt.isRunning;
+          const isVst2 = (pn.kind || '').toUpperCase() === 'VST2';
+          const isVst3 = (pn.kind || '').toUpperCase() === 'VST3';
+          const stClass = isRun ? 'ok' : (rt.status === 'ERROR' ? 'err' : 'warn');
+          const stText = isRun
+            ? `LIVE DSP · ${(rt.sampleRate / 1000).toFixed(1)}kHz · ${rt.latencyMs}ms · ${rt.cpuPct}% CPU`
+            : (rt.status === 'ERROR' ? `ERROR: ${rt.error || 'Engine failed'}` : (isVst3 ? 'VST3 discovery-only — use VST2 (.dll)' : 'Engine stopped (no live audio yet)'));
+          controlsHtml = `<div class="node-quick-controls" style="flex-direction:column;align-items:stretch;gap:5px">
+            <div class="plugin-rt-banner ${stClass}">${esc(stText)}</div>
+            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
+              ${!isVst3 ? `<button type="button" class="mini-btn ${isRun ? 'danger active' : 'fix-btn'}" data-q-plugin-engine="${esc(pn.id)}" data-run="${isRun ? 1 : 0}" data-tip="${isRun ? 'Stop live audio engine' : 'Start real-time WASAPI DSP engine'}">${isRun ? '■ Stop' : '▶ Start'}</button>` : ''}
+              ${isVst2 ? `<button type="button" class="mini-btn active" data-q-plugin-gui="${esc(pn.id)}" data-tip="Open native VST2 plugin editor window">GUI</button>` : ''}
+              <button type="button" class="mini-btn ${isByp ? 'danger active' : ''}" data-q-plugin-bypass="${esc(pn.id)}" data-cur="${isByp ? 1 : 0}">${isByp ? 'Enable' : 'Bypass'}</button>
+              <button type="button" class="mini-btn danger" data-q-plugin-del="${esc(pn.id)}" title="Remove plugin node from map">×</button>
+            </div>
+            <div style="display:flex;gap:5px;align-items:center">
+              <input type="range" class="ctrl-slider" data-q-plugin-gain="${esc(pn.id)}" min="-60" max="24" step="0.5" value="${pn.gainDb}" data-tip="Adjust plugin output Gain (dB)" />
+              <span class="q-val" data-q-val-for="plug:${esc(pn.id)}">${pn.gainDb}dB</span>
+            </div>
           </div>`;
         }
       } else if (n.category === 'RouterBus' && s) {
@@ -2183,10 +2198,14 @@
   });
   nodesLayer.addEventListener('click', (ev) => {
     if (ev.target.tagName === 'SELECT') { ev.stopPropagation(); return; }
-    const qBtn = ev.target.closest('button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], button[data-q-plugin-bypass], button[data-q-plugin-del], input[type="range"]');
+    const qBtn = ev.target.closest('button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], button[data-q-plugin-bypass], button[data-q-plugin-del], button[data-q-plugin-engine], button[data-q-plugin-gui], input[type="range"]');
     if (qBtn) {
       ev.stopPropagation();
-      if (qBtn.dataset.qPluginBypass) {
+      if (qBtn.dataset.qPluginEngine) {
+        postCmd(qBtn.dataset.run === '1' ? 'stopPluginEngine' : 'startPluginEngine', { id: qBtn.dataset.qPluginEngine });
+      } else if (qBtn.dataset.qPluginGui) {
+        postCmd('openPluginEditor', { id: qBtn.dataset.qPluginGui });
+      } else if (qBtn.dataset.qPluginBypass) {
         const pn = (state.snapshot?.plugins?.nodes || []).find(x => x.id === qBtn.dataset.qPluginBypass);
         if (pn) postCmd('updatePluginNode', { ...pn, bypassed: qBtn.dataset.cur !== '1', enabled: true });
       } else if (qBtn.dataset.qPluginDel) {
@@ -3624,24 +3643,25 @@
       ['StereoWidth', 'Stereo Width']
     ];
 
-    inspKicker.textContent = 'VST & DSP PLUGIN PLAYGROUND';
-    inspTitle.textContent = pl.enabled ? `Plugin Support: ON (${(pl.nodes || []).length} nodes)` : 'Plugin Support: OFF';
+    inspKicker.textContent = 'NATIVE VST2 & DSP AUDIO ENGINE';
+    const runCnt = pl.runningEngineCount || 0;
+    inspTitle.textContent = pl.enabled ? `Plugin Support: ON (${(pl.nodes || []).length} nodes${runCnt > 0 ? ` · ${runCnt} LIVE` : ''})` : 'Plugin Support: OFF';
 
     inspBody.innerHTML = `
       <div class="insp-group">
         <div class="insp-group-title">Master Plugin Support Toggle</div>
         <div class="ctrl-block">
           <div class="ctrl-row">
-            <label data-tip="When OFF, zero VST folders are scanned and zero plugin nodes are added to the graph (zero CPU/RAM overhead).">Enable Plugin &amp; VST Playground</label>
+            <label data-tip="When OFF, all live plugin engines stop, zero VST folders are scanned, and zero plugin nodes are added (zero CPU/RAM overhead).">Enable Plugin &amp; VST Playground</label>
             <button type="button" class="ctrl-btn ${pl.enabled ? 'active' : ''}" id="plMasterToggleBtn">${pl.enabled ? 'ON — Disable' : 'OFF — Enable'}</button>
           </div>
-          <div class="insp-note">All plugin nodes, VST folders, and patchbay connections save permanently to <code>Documents\\AudioRouteMap\\settings.json</code>.</div>
+          <div class="insp-note">All plugin nodes, VST2 state chunks, folders, and wiring save permanently to <code>Documents\\AudioRouteMap\\settings.json</code>.</div>
         </div>
       </div>
 
-      ${!pl.enabled ? `<div class="insp-note">Plugin support is currently <strong>disabled</strong> for maximum performance and zero background scanning. Click <strong>OFF — Enable</strong> above to unlock the VST3/VST2 scanner and modular DSP patchbay playground.</div>` : `
+      ${!pl.enabled ? `<div class="insp-note">Plugin support is currently <strong>disabled</strong> for maximum performance and zero background scanning. Click <strong>OFF — Enable</strong> above to unlock real-time VST2 (.dll) &amp; Built-In DSP hosting.</div>` : `
       <div class="insp-group">
-        <div class="insp-group-title">Add Built-In DSP Playground Node</div>
+        <div class="insp-group-title">Add Live Built-In DSP Node</div>
         <div class="ctrl-block">
           <div class="ctrl-btn-row">
             ${presets.map(([t, l]) => `<button type="button" class="ctrl-btn" data-add-builtin="${t}" data-add-label="${l}">+ ${esc(l)}</button>`).join('')}
@@ -3650,28 +3670,40 @@
       </div>
 
       <div class="insp-group">
-        <div class="insp-group-title">Active Plugin Nodes on Map (${(pl.nodes || []).length})</div>
+        <div class="insp-group-title">Plugin Nodes on Map (${(pl.nodes || []).length}) ${runCnt > 0 ? `<span class="plugin-live-dot">● ${runCnt} LIVE</span>` : ''}</div>
         <div class="ctrl-block">
+          ${(pl.nodes || []).length > 0 ? `<div class="ctrl-btn-row" style="margin-bottom:4px">
+            <button type="button" class="ctrl-btn active" id="plStartAllBtn">▶ Start All</button>
+            <button type="button" class="ctrl-btn danger" id="plStopAllBtn">■ Stop All</button>
+          </div>` : ''}
           ${(pl.nodes || []).length === 0
-            ? `<div class="insp-note">No plugin nodes added yet. Add a Built-In DSP node above or any scanned VST below, then click it to wire Input &amp; Output nodes!</div>`
-            : `<div class="plugin-list">${pl.nodes.map(pn => `
+            ? `<div class="insp-note">No plugin nodes added yet. Add a Built-In DSP node above or any scanned <strong>VST2 (.dll)</strong> below, wire Input → Output Render endpoints, then press <strong>▶ Start</strong>!</div>`
+            : `<div class="plugin-list">${pl.nodes.map(pn => {
+              const rt = (pl.runtimeStates || {})[pn.id] || {};
+              const isRun = !!rt.isRunning;
+              const isVst2 = (pn.kind || '').toUpperCase() === 'VST2';
+              const isVst3 = (pn.kind || '').toUpperCase() === 'VST3';
+              return `
               <div class="plugin-row">
-                <span class="plugin-fmt-pill">${esc(pn.kind === 'Builtin' ? 'DSP' : pn.kind)}</span>
+                <span class="plugin-fmt-pill ${isRun ? 'live' : (rt.status === 'ERROR' ? 'err' : '')}">${esc(isRun ? 'LIVE' : (pn.kind === 'Builtin' ? 'DSP' : pn.kind))}</span>
                 <div class="plugin-row-meta">
                   <div class="plugin-row-name">${esc(pn.name)}</div>
-                  <div class="plugin-row-sub">${pn.gainDb} dB · ${Math.round(pn.wetDry * 100)}% wet${pn.bypassed ? ' · BYPASSED' : ''}</div>
+                  <div class="plugin-row-sub">${isRun ? `${(rt.sampleRate / 1000).toFixed(1)}kHz · ${rt.latencyMs}ms · ${rt.cpuPct}% CPU` : (rt.status === 'ERROR' ? esc(rt.error || 'Error') : (isVst3 ? 'Discovery-only (use VST2 .dll)' : `${pn.gainDb} dB · Stopped`))}</div>
                 </div>
+                ${!isVst3 ? `<button type="button" class="mini-btn ${isRun ? 'danger active' : 'fix-btn'}" data-pl-run="${esc(pn.id)}" data-isrun="${isRun ? 1 : 0}">${isRun ? '■' : '▶'}</button>` : ''}
+                ${isVst2 ? `<button type="button" class="mini-btn active" data-pl-gui="${esc(pn.id)}" title="Open native VST2 GUI">GUI</button>` : ''}
                 <button type="button" class="mini-btn" data-pl-edit="${esc(pn.id)}">Wire</button>
                 <button type="button" class="mini-btn danger" data-pl-del="${esc(pn.id)}">×</button>
-              </div>`).join('')}</div>`}
+              </div>`;
+            }).join('')}</div>`}
         </div>
       </div>
 
       <div class="insp-group">
-        <div class="insp-group-title">VST3 / VST2 Folders &amp; Scanner (${(pl.discoveredPlugins || []).length} found)</div>
+        <div class="insp-group-title">VST2 / VST3 Folders &amp; Scanner (${(pl.discoveredPlugins || []).length} found)</div>
         <div class="ctrl-block">
           <div class="ctrl-row">
-            <input type="text" class="ctrl-input" id="plFolderInput" placeholder="C:\\Program Files\\Common Files\\VST3" />
+            <input type="text" class="ctrl-input" id="plFolderInput" placeholder="C:\\Program Files\\Steinberg\\VSTPlugins" />
             <button type="button" class="ctrl-btn" id="plAddFolderBtn">Add</button>
             <button type="button" class="ctrl-btn active" id="plScanBtn">Scan</button>
           </div>
@@ -3684,16 +3716,19 @@
           </div>
           ${(pl.discoveredPlugins || []).length === 0
             ? `<div class="insp-note">No .vst3 or .dll VST plugins found in the configured folders above. You can add any custom VST folder or use the Built-In DSP nodes.</div>`
-            : `<div class="plugin-list">${pl.discoveredPlugins.map((v, i) => `
+            : `<div class="plugin-list">${pl.discoveredPlugins.map((v, i) => {
+              const isVst2 = v.format === 'VST2';
+              return `
               <div class="plugin-row">
-                <span class="plugin-fmt-pill">${esc(v.format)}</span>
+                <span class="plugin-fmt-pill ${isVst2 ? 'live' : ''}">${esc(isVst2 ? 'VST2 LIVE' : 'VST3 INFO')}</span>
                 <div class="plugin-row-meta">
                   <div class="plugin-row-name">${esc(v.name)}</div>
                   <div class="plugin-row-sub">${esc(v.vendor || v.category)}${v.version ? ` · v${esc(v.version)}` : ''} · ${v.sizeKb} KB</div>
                 </div>
                 <button type="button" class="mini-btn fix-btn" data-pl-add-vst="${i}">+ Map</button>
-              </div>`).join('')}</div>`}
-          <div class="insp-note">Scanner discovers real installed VST3/VST2 binaries. Live patchbay edges &amp; gain modeling work directly on the map (native real-time VST3 DSP audio pumping requires a separate Steinberg VST3 SDK C++ host bridge).</div>
+              </div>`;
+            }).join('')}</div>`}
+          <div class="insp-note"><strong>VST2 (.dll, x64)</strong> &amp; <strong>Built-In DSP</strong> nodes run natively inside AudioRouteMap's real-time WASAPI audio engine (with native plugin GUI windows &amp; saved preset chunks). <strong>VST3</strong> binaries are currently discovery-only (require a separate Steinberg C++ SDK host bridge).</div>
         </div>
       </div>`}`;
     restoreInspectorScroll(inspKey);
@@ -3701,6 +3736,8 @@
     document.getElementById('plMasterToggleBtn')?.addEventListener('click', () => {
       postCmd('setPluginSupport', { enabled: !pl.enabled });
     });
+    document.getElementById('plStartAllBtn')?.addEventListener('click', () => postCmd('startAllPluginEngines'));
+    document.getElementById('plStopAllBtn')?.addEventListener('click', () => postCmd('stopAllPluginEngines'));
     document.getElementById('plScanBtn')?.addEventListener('click', () => postCmd('scanVstPlugins'));
     document.getElementById('plAddFolderBtn')?.addEventListener('click', () => {
       const val = document.getElementById('plFolderInput').value.trim();
@@ -3715,6 +3752,12 @@
     inspBody.querySelectorAll('[data-pl-add-vst]').forEach(b => b.addEventListener('click', () => {
       const v = pl.discoveredPlugins?.[Number(b.dataset.plAddVst)];
       if (v) postCmd('addPluginNode', { kind: v.format, name: v.name, pluginPath: v.path, processorType: v.category });
+    }));
+    inspBody.querySelectorAll('[data-pl-run]').forEach(b => b.addEventListener('click', () => {
+      postCmd(b.dataset.isrun === '1' ? 'stopPluginEngine' : 'startPluginEngine', { id: b.dataset.plRun });
+    }));
+    inspBody.querySelectorAll('[data-pl-gui]').forEach(b => b.addEventListener('click', () => {
+      postCmd('openPluginEditor', { id: b.dataset.plGui });
     }));
     inspBody.querySelectorAll('[data-pl-edit]').forEach(b => b.addEventListener('click', () => {
       const id = b.dataset.plEdit;
@@ -4883,12 +4926,43 @@
       const optsHtml = (cur) => `<option value="" ${!cur ? 'selected' : ''}>— Unconnected —</option>` +
         wireNodes.map(w => `<option value="${esc(w.id)}" ${cur === w.id ? 'selected' : ''}>${esc(w.label)}</option>`).join('');
       const isByp = pn.bypassed || !pn.enabled;
+      const rt = (state.snapshot.plugins?.runtimeStates || {})[pn.id] || {};
+      const isRun = !!rt.isRunning;
+      const isVst2 = (pn.kind || '').toUpperCase() === 'VST2';
+      const isVst3 = (pn.kind || '').toUpperCase() === 'VST3';
+      const inPct = Math.min(100, Math.round((rt.inputPeak || 0) * 100));
+      const outPct = Math.min(100, Math.round((rt.outputPeak || 0) * 100));
+      const stClass = isRun ? 'ok' : (rt.status === 'ERROR' ? 'err' : 'warn');
+      const stMsg = isRun
+        ? `LIVE DSP · ${rt.sampleRate} Hz · ${rt.latencyMs} ms · ${rt.cpuPct}% CPU`
+        : (rt.status === 'ERROR'
+          ? (rt.error || 'Engine error')
+          : (isVst3 ? 'VST3 discovery-only. Add the VST2 (.dll) build for live processing.' : 'Engine stopped — press ▶ Start Engine to process real audio.'));
 
       inspBody.innerHTML =
         `<div class="insp-action-bar">
+          ${!isVst3 ? `<button type="button" class="ctrl-btn ${isRun ? 'danger' : 'active'}" id="plEngineBtn">${isRun ? '■ Stop Engine' : '▶ Start Engine'}</button>` : ''}
+          ${isVst2 ? `<button type="button" class="ctrl-btn active" id="plOpenGuiBtn">Open Plugin GUI</button>` : ''}
           <button type="button" class="ctrl-btn" id="plLocateBtn">Show on Map</button>
-          <button type="button" class="ctrl-btn ${isByp ? 'active' : 'danger'}" id="plBypassBtn">${isByp ? 'Enable Node' : 'Bypass'}</button>
+          <button type="button" class="ctrl-btn ${isByp ? 'active' : 'danger'}" id="plBypassBtn">${isByp ? 'Enable' : 'Bypass'}</button>
           <button type="button" class="ctrl-btn danger" id="plDeleteBtn">Delete</button>
+        </div>
+        <div class="insp-group">
+          <div class="insp-group-title">Real-Time Audio Engine Status</div>
+          <div class="ctrl-block">
+            <div class="plugin-rt-banner ${stClass}">${esc(stMsg)}</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px">
+              <div>
+                <div style="font-size:9.5px;color:var(--text-dim);margin-bottom:2px">INPUT PEAK (${isRun ? inPct + '%' : '—'})</div>
+                <div class="node-meter"><div class="node-meter-fill" style="width:${isRun ? inPct : 0}%"></div></div>
+              </div>
+              <div>
+                <div style="font-size:9.5px;color:var(--text-dim);margin-bottom:2px">OUTPUT PEAK (${isRun ? outPct + '%' : '—'})</div>
+                <div class="node-meter"><div class="node-meter-fill" style="width:${isRun ? outPct : 0}%"></div></div>
+              </div>
+            </div>
+            ${isRun ? `<div class="insp-note" style="margin-top:4px"><strong>Live Path:</strong> ${esc(rt.resolvedInputName || '—')} → <strong>${esc(rt.effectName || pn.name)}</strong> → ${esc(rt.resolvedOutputName || '—')}</div>` : ''}
+          </div>
         </div>
         <div class="insp-group">
           <div class="insp-group-title">Patchbay Routing (Input → Plugin → Output)</div>
@@ -4906,12 +4980,13 @@
               <select class="ctrl-select" id="plOutputSel">${optsHtml(pn.outputTargetId)}</select>
             </div>
             <button type="button" class="ctrl-btn active" id="plSaveBtn">Save Routing &amp; Parameters</button>
+            <div class="insp-note">Tip: <strong>Input</strong> accepts any Render endpoint (loopback) or Capture mic. <strong>Output</strong> must be a free <strong>Render</strong> endpoint (e.g. <code>CABLE Input</code>, <code>Hi-Fi Cable Input</code>, or <code>Voicemeeter In 1</code>) — Windows cannot render directly into Capture buses like <code>B1</code>.</div>
           </div>
         </div>
         <div class="insp-group">
-          <div class="insp-group-title">DSP Parameters</div>
+          <div class="insp-group-title">Host Trim &amp; DSP Parameters</div>
           <div class="ctrl-block">
-            <div class="ctrl-row"><label>Gain (<span id="plGainVal">${pn.gainDb} dB</span>)</label></div>
+            <div class="ctrl-row"><label>Output Trim (<span id="plGainVal">${pn.gainDb} dB</span>)</label></div>
             <input type="range" class="ctrl-slider" id="plGainSlider" min="-60" max="24" step="0.5" value="${pn.gainDb}" />
             <div class="ctrl-row"><label>Wet / Dry (<span id="plWetVal">${Math.round(pn.wetDry * 100)}%</span>)</label></div>
             <input type="range" class="ctrl-slider" id="plWetSlider" min="0" max="100" step="1" value="${Math.round(pn.wetDry * 100)}" />
@@ -4922,12 +4997,16 @@
           </div>
         </div>
         ${kvGroup('Plugin Identity', [
-          ['Format', pn.kind],
-          ['Processor', pn.processorType],
+          ['Format', isVst2 ? 'VST2 (x64 Native Live DSP)' : (isVst3 ? 'VST3 (Discovery Only)' : 'Built-In Real-Time DSP')],
+          ['Processor', rt.effectName || pn.processorType],
+          ['Vendor', rt.vendorName || 'AudioRouteMap'],
+          ['I/O Channels', rt.numInputs ? `${rt.numInputs} in / ${rt.numOutputs} out (${rt.numParams} params)` : '2 in / 2 out'],
           ['Binary Path', pn.pluginPath || 'Built-in DSP Node'],
-          ['Note', pn.kind === 'Builtin' ? 'Signal-chain playground node (persisted in Documents\\AudioRouteMap\\settings.json).' : 'Discovered real VST binary. Connect Input/Output nodes to model your signal chain (native live VST audio pumping requires a separate Steinberg VST3 SDK C++ host bridge).']
+          ['Saved State', pn.chunkBase64 ? `Persisted (${pn.chunkBase64.length} chars)` : 'Default preset']
         ])}`;
       restoreInspectorScroll(inspKey);
+      document.getElementById('plEngineBtn')?.addEventListener('click', () => postCmd(isRun ? 'stopPluginEngine' : 'startPluginEngine', { id: pn.id }));
+      document.getElementById('plOpenGuiBtn')?.addEventListener('click', () => postCmd('openPluginEditor', { id: pn.id }));
       document.getElementById('plLocateBtn')?.addEventListener('click', () => locateOnMap(`plugin:${pn.id}`));
       document.getElementById('plBypassBtn')?.addEventListener('click', () => postCmd('updatePluginNode', { ...pn, bypassed: !isByp, enabled: true }));
       document.getElementById('plDeleteBtn')?.addEventListener('click', () => {

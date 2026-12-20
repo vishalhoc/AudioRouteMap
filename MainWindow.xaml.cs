@@ -395,6 +395,31 @@ public partial class MainWindow : Window
                         actionRes = await Task.Run(() => VstPluginService.RemoveNode(id));
                         break;
                     }
+                case "startPluginEngine":
+                    {
+                        string id = GetStr(root, "id");
+                        actionRes = await Task.Run(() => VstAudioEngine.Instance.StartPipeline(id));
+                        break;
+                    }
+                case "stopPluginEngine":
+                    {
+                        string id = GetStr(root, "id");
+                        actionRes = await Task.Run(() => VstAudioEngine.Instance.StopPipeline(id));
+                        break;
+                    }
+                case "startAllPluginEngines":
+                    actionRes = await Task.Run(() => VstAudioEngine.Instance.StartAll());
+                    break;
+                case "stopAllPluginEngines":
+                    actionRes = await Task.Run(() => VstAudioEngine.Instance.StopAll());
+                    break;
+                case "openPluginEditor":
+                    {
+                        string id = GetStr(root, "id");
+                        // Run on UI STA thread so native VST2 HWND & message loop work reliably
+                        actionRes = Dispatcher.Invoke(() => VstAudioEngine.Instance.OpenPluginEditor(id));
+                        break;
+                    }
                 case "saveSettings":
                     if (root.TryGetProperty("data", out var sd))
                     {
@@ -432,9 +457,9 @@ public partial class MainWindow : Window
                 }, _jsonOptions);
                 if (_webReady && WebView.CoreWebView2 != null)
                     WebView.CoreWebView2.PostWebMessageAsJson(resJson);
-                if (cmd != "restartAsAdmin" && actionRes.Value.ok)
+                if (cmd != "restartAsAdmin" && (actionRes.Value.ok || cmd is "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor"))
                 {
-                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode";
+                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor";
                     bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }

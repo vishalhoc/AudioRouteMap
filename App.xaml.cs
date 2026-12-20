@@ -25,6 +25,96 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Length >= 2 && e.Args[0] == "--test-vst")
+        {
+            try
+            {
+                string dllPath = e.Args[1];
+                string outFile = e.Args.Length >= 3 ? Path.GetFullPath(e.Args[2]) : Path.GetFullPath("vst_test.txt");
+                using var host = new AudioRouteMap.Native.Vst2Host(dllPath);
+                bool ok = host.Load(48000, 512, out string err);
+                if (!ok)
+                {
+                    File.WriteAllText(outFile, $"FAIL: {err}");
+                    Shutdown(2);
+                    return;
+                }
+                float[] inL = new float[512], inR = new float[512], outL = new float[512], outR = new float[512];
+                for (int i = 0; i < 512; i++)
+                {
+                    float s = MathF.Sin(2f * MathF.PI * 80f * i / 48000f) * 0.5f;
+                    inL[i] = s;
+                    inR[i] = s;
+                }
+                unsafe
+                {
+                    fixed (float* pInL = inL, pInR = inR, pOutL = outL, pOutR = outR)
+                    {
+                        host.ProcessStereo(pInL, pInR, pOutL, pOutR, 512);
+                    }
+                }
+                float inPeak = inL.Max(MathF.Abs);
+                float outPeak = outL.Max(MathF.Abs);
+                string? state = host.GetStateBase64();
+                bool stateRoundTrip = false;
+                if (!string.IsNullOrEmpty(state))
+                {
+                    host.SetStateBase64(state);
+                    stateRoundTrip = true;
+                }
+                string report = $"OK\nName={host.EffectName}\nVendor={host.VendorName}\nIn={host.NumInputs}\nOut={host.NumOutputs}\nParams={host.NumParams}\nPrograms={host.NumPrograms}\nHasEditor={host.HasEditor}\nUsesChunks={host.UsesChunks}\nDelaySamples={host.InitialDelaySamples}\nInPeak={inPeak:F4}\nOutPeak={outPeak:F4}\nStateLen={state?.Length ?? 0}\nStateRoundTrip={stateRoundTrip}";
+                File.WriteAllText(outFile, report);
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText("vst_test_error.txt", ex.ToString());
+                Shutdown(1);
+                return;
+            }
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Length >= 4 && e.Args[0] == "--test-engine")
+        {
+            string dllPath = e.Args[1];
+            string inEp = e.Args[2];
+            string outEp = e.Args[3];
+            string outFile = e.Args.Length >= 5 ? Path.GetFullPath(e.Args[4]) : Path.GetFullPath("engine_test.txt");
+            var prev = SettingsService.Current.PluginNodes.ToList();
+            bool prevEn = SettingsService.Current.PluginSupportEnabled;
+            try
+            {
+                var tmp = new PluginNodeConfig
+                {
+                    Id = "__probe__",
+                    Name = "Probe VST2",
+                    Kind = "VST2",
+                    PluginPath = dllPath,
+                    Enabled = true,
+                    WetDry = 1f,
+                    InputSourceId = inEp,
+                    OutputTargetId = outEp
+                };
+                SettingsService.Current.PluginSupportEnabled = true;
+                SettingsService.Current.PluginNodes.Add(tmp);
+                var (ok, msg) = VstAudioEngine.Instance.StartPipeline("__probe__");
+                Thread.Sleep(1500);
+                var states = VstAudioEngine.Instance.GetAllRuntimeStates(new[] { tmp });
+                var st = states["__probe__"];
+                VstAudioEngine.Instance.StopPipeline("__probe__");
+                File.WriteAllText(outFile, $"StartOk={ok}\nMsg={msg}\nIsRunning={st.IsRunning}\nStatus={st.Status}\nError={st.Error}\nSR={st.SampleRate}\nBuf={st.BufferFrames}\nLatencyMs={st.LatencyMs}\nCpuPct={st.CpuPct}\nInPeak={st.InputPeak:F5}\nOutPeak={st.OutputPeak:F5}\nInName={st.ResolvedInputName}\nOutName={st.ResolvedOutputName}");
+            }
+            finally
+            {
+                VstAudioEngine.Instance.StopAll();
+                SettingsService.Current.PluginNodes.RemoveAll(n => n.Id == "__probe__");
+                SettingsService.Current.PluginSupportEnabled = prevEn;
+            }
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Length >= 1 && e.Args[0] == "--dump")
         {
             try
@@ -204,6 +294,7 @@ public partial class App : System.Windows.Application
         _trayMixer = null;
         _mainWindow?.Close();
         _mainWindow = null;
+        VstAudioEngine.Instance.StopAll();
         VoicemeeterClient.Instance.Dispose();
         Shutdown(0);
     }
@@ -216,6 +307,7 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
             _trayIcon = null;
         }
+        VstAudioEngine.Instance.StopAll();
         VoicemeeterClient.Instance.Dispose();
         try { _singleInstanceMutex?.ReleaseMutex(); _singleInstanceMutex?.Dispose(); } catch { }
         base.OnExit(e);

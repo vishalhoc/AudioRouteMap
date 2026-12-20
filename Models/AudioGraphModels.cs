@@ -24,9 +24,33 @@ public sealed class AudioSnapshot
 public sealed class PluginSnapshotInfo
 {
     public bool Enabled { get; set; }
+    public int RunningEngineCount { get; set; }
     public List<string> SearchPaths { get; set; } = new();
     public List<VstPluginInfo> DiscoveredPlugins { get; set; } = new();
     public List<AudioRouteMap.Services.PluginNodeConfig> Nodes { get; set; } = new();
+    public Dictionary<string, PluginRuntimeState> RuntimeStates { get; set; } = new();
+}
+
+public sealed class PluginRuntimeState
+{
+    public bool IsRunning { get; set; }
+    public string Status { get; set; } = "STOPPED"; // RUNNING | STOPPED | ERROR | VST3_UNSUPPORTED | BYPASSED
+    public string Error { get; set; } = "";
+    public float InputPeak { get; set; }
+    public float OutputPeak { get; set; }
+    public int SampleRate { get; set; }
+    public int BufferFrames { get; set; }
+    public double LatencyMs { get; set; }
+    public double CpuPct { get; set; }
+    public bool HasEditor { get; set; }
+    public bool IsEditorOpen { get; set; }
+    public int NumInputs { get; set; }
+    public int NumOutputs { get; set; }
+    public int NumParams { get; set; }
+    public string ResolvedInputName { get; set; } = "";
+    public string ResolvedOutputName { get; set; } = "";
+    public string EffectName { get; set; } = "";
+    public string VendorName { get; set; } = "";
 }
 
 public sealed class VstPluginInfo
