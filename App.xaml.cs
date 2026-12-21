@@ -25,6 +25,45 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        DispatcherUnhandledException += (_, exArgs) =>
+        {
+            try
+            {
+                string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioRouteMap");
+                Directory.CreateDirectory(logDir);
+                File.AppendAllText(Path.Combine(logDir, "crash.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {exArgs.Exception}\n\n");
+            }
+            catch { }
+        };
+
+        if (e.Args.Length >= 1 && e.Args[0] == "--test-tray")
+        {
+            try
+            {
+                string outFile = e.Args.Length >= 2 ? Path.GetFullPath(e.Args[1]) : Path.GetFullPath("tray_test.txt");
+                SettingsService.Load();
+                var win = new TrayMixerWindow(_coordinator, _config, () => { });
+                win.ToggleNearTray();
+                for (int i = 0; i < 6; i++)
+                {
+                    Thread.Sleep(120);
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                }
+                var wa = SystemParameters.WorkArea;
+                var ws = DependencyPropertyHelper.GetValueSource(win, FrameworkElement.WidthProperty);
+                File.WriteAllText(outFile, $"OK\nIsVisible={win.IsVisible}\nPropW={win.Width} (src={ws.BaseValueSource})\nMinW={win.MinWidth} MaxW={win.MaxWidth}\nActualW={win.ActualWidth}\nActualH={win.ActualHeight}\nLeft={win.Left}\nTop={win.Top}\nMaxH={win.MaxHeight}\nWorkArea={wa.Left},{wa.Top},{wa.Width}x{wa.Height}\nBorderW={(win.Content as FrameworkElement)?.ActualWidth}");
+                win.Close();
+            }
+            catch (Exception ex)
+            {
+                string outFile = e.Args.Length >= 2 ? Path.GetFullPath(e.Args[1]) : Path.GetFullPath("tray_test.txt");
+                File.WriteAllText(outFile, $"FAIL:\n{ex}");
+            }
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Length >= 2 && e.Args[0] == "--test-vst")
         {
             try
@@ -254,14 +293,29 @@ public partial class App : System.Windows.Application
 
     internal void ToggleTrayMixer()
     {
-        if (_trayMixer == null)
+        try
         {
-            _trayMixer = new TrayMixerWindow(_coordinator, _config, OpenMainWindow, () =>
+            if (_trayMixer == null)
             {
-                if (_mainWindow == null) TrimMemoryToTray();
-            });
+                _trayMixer = new TrayMixerWindow(_coordinator, _config, OpenMainWindow, () =>
+                {
+                    if (_mainWindow == null) TrimMemoryToTray();
+                });
+            }
+            _trayMixer.ToggleNearTray();
         }
-        _trayMixer.ToggleNearTray();
+        catch (Exception ex)
+        {
+            try
+            {
+                string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioRouteMap");
+                Directory.CreateDirectory(logDir);
+                File.AppendAllText(Path.Combine(logDir, "crash.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] ToggleTrayMixer: {ex}\n\n");
+            }
+            catch { }
+            _trayIcon?.ShowBalloonTip(3500, "Quick Mixer Error", ex.Message, Forms.ToolTipIcon.Error);
+        }
     }
 
     private static void TrimMemoryToTray()

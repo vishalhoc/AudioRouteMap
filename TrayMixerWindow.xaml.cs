@@ -359,18 +359,20 @@ public partial class TrayMixerWindow : Window
     private void PositionNearTray()
     {
         var work = SystemParameters.WorkArea;
+        Width = 448;
         MaxHeight = Math.Max(320, work.Height - 12);
-        Left = Math.Max(work.Left + 4, work.Right - Width - 4);
+        Left = Math.Max(work.Left + 4, work.Right - 448 - 4);
         AnchorToTrayBottom();
     }
 
     private void AnchorToTrayBottom()
     {
         var work = SystemParameters.WorkArea;
+        Width = 448;
         MaxHeight = Math.Max(320, work.Height - 12);
         double h = ActualHeight > 0 ? Math.Min(ActualHeight, MaxHeight) : Math.Min(Height, MaxHeight);
         if (double.IsNaN(h) || h <= 0) h = 420;
-        Left = Math.Max(work.Left + 4, work.Right - Width - 4);
+        Left = Math.Max(work.Left + 4, work.Right - 448 - 4);
         Top = Math.Max(work.Top + 4, work.Bottom - h - 4);
     }
 

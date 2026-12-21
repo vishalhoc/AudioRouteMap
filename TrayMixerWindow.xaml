@@ -3,6 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Audio Route Map — Quick Mixer"
         Width="448"
+        MinWidth="448"
+        MaxWidth="448"
         SizeToContent="Height"
         WindowStyle="None"
         AllowsTransparency="True"
