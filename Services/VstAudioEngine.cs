@@ -382,6 +382,33 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private int _readPos;
 
         // Built-in DSP state & cached EQ coefficients (recomputed only when sample rate changes)
+        private static int ProbeEndpointMixSampleRate(string epId)
+        {
+            IMMDeviceEnumerator? en = null;
+            IMMDevice? dev = null;
+            IAudioClient? ac = null;
+            IntPtr pMix = IntPtr.Zero;
+            try
+            {
+                en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                if (en.GetDevice(epId, out dev) != 0 || dev == null) return 0;
+                var iid = typeof(IAudioClient).GUID;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out var obj) != 0) return 0;
+                ac = (IAudioClient)obj;
+                if (ac.GetMixFormat(out pMix) == 0 && pMix != IntPtr.Zero)
+                    return Marshal.ReadInt32(pMix, 4);
+            }
+            catch { }
+            finally
+            {
+                if (pMix != IntPtr.Zero) Marshal.FreeCoTaskMem(pMix);
+                if (ac != null) try { Marshal.ReleaseComObject(ac); } catch { }
+                if (dev != null) try { Marshal.ReleaseComObject(dev); } catch { }
+                if (en != null) try { Marshal.ReleaseComObject(en); } catch { }
+            }
+            return 0;
+        }
+
         private float _envFollower;
         private int _eqCachedSr;
         private double _lb0, _lb1, _lb2, _la1, _la2;
@@ -420,6 +447,11 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
         public (bool ok, string error) Start()
         {
+            // Pre-probe output endpoint sample rate BEFORE loading VST2 DLL to eliminate double-loading!
+            int probedSr = ProbeEndpointMixSampleRate(_outEpId);
+            if (probedSr >= 44100 && probedSr <= 192000)
+                _sampleRate = probedSr;
+
             // Load VST2 plugin synchronously first so immediate load errors are returned cleanly to UI
             if (_kind.Equals("VST2", StringComparison.OrdinalIgnoreCase))
             {

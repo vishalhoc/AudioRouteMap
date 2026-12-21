@@ -60,8 +60,8 @@
 
 Download either build from the [**Releases**](../../releases) page:
 
-- **`AudioRouteMap-v1.6.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
-- **`AudioRouteMap-v1.6.0-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
+- **`AudioRouteMap-v2.0.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
+- **`AudioRouteMap-v2.0.0-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
 
 > **Note:** Click **Run as Admin** inside the app when editing protected `HKLM` settings (MMCSS, VB-Audio registry, Driver `PowerSettings`).
 

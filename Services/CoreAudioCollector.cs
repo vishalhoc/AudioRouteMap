@@ -619,57 +619,56 @@ internal sealed class CoreAudioCollector
             var latency = ep.Latency ?? new EndpointLatencyInfo();
             latency.HasAudioClient3 = hasClient3;
 
+            IntPtr pMixSaved = IntPtr.Zero;
             if (client.GetMixFormat(out IntPtr pMix) == 0 && pMix != IntPtr.Zero)
             {
-                try
+                pMixSaved = pMix;
+                ep.MixFormat = ParseWaveFormatPtr(pMix);
+                if (ep.MixFormat != null && ep.DeviceFormat != null)
                 {
-                    ep.MixFormat = ParseWaveFormatPtr(pMix);
-                    if (ep.MixFormat != null && ep.DeviceFormat != null)
-                    {
-                        // Windows shared mixer ALWAYS runs 32-bit float; real SRC happens only when SR or channel count differ.
-                        ep.FormatResamplingActive =
-                            ep.MixFormat.SampleRate != ep.DeviceFormat.SampleRate ||
-                            ep.MixFormat.Channels != ep.DeviceFormat.Channels;
-                    }
+                    // Windows shared mixer ALWAYS runs 32-bit float; real SRC happens only when SR or channel count differ.
+                    ep.FormatResamplingActive =
+                        ep.MixFormat.SampleRate != ep.DeviceFormat.SampleRate ||
+                        ep.MixFormat.Channels != ep.DeviceFormat.Channels;
                 }
-                finally { Marshal.FreeCoTaskMem(pMix); }
             }
 
-            if (client.GetDevicePeriod(out long defHns, out long minHns) == 0)
+            try
             {
-                latency.DefaultDevicePeriodMs = Math.Round(defHns / 10000.0, 3);
-                latency.MinDevicePeriodMs = Math.Round(minHns / 10000.0, 3);
-            }
-
-            if (hasClient3 && clientObj is IAudioClient3 client3 && ep.MixFormat != null)
-            {
-                uint sampleRate = ep.MixFormat.SampleRate;
-                if (client3.GetCurrentSharedModeEnginePeriod(out IntPtr pCurFmt, out uint curFrames) == 0)
+                if (client.GetDevicePeriod(out long defHns, out long minHns) == 0)
                 {
-                    if (pCurFmt != IntPtr.Zero) Marshal.FreeCoTaskMem(pCurFmt);
-                    latency.CurrentEnginePeriodFrames = curFrames;
-                    if (sampleRate > 0)
-                        latency.CurrentEnginePeriodMs = Math.Round(curFrames * 1000.0 / sampleRate, 3);
+                    latency.DefaultDevicePeriodMs = Math.Round(defHns / 10000.0, 3);
+                    latency.MinDevicePeriodMs = Math.Round(minHns / 10000.0, 3);
                 }
 
-                // Re-fetch mix format pointer for GetSharedModeEnginePeriod
-                if (client.GetMixFormat(out IntPtr pMix2) == 0 && pMix2 != IntPtr.Zero)
+                if (hasClient3 && clientObj is IAudioClient3 client3 && ep.MixFormat != null)
                 {
-                    try
+                    uint sampleRate = ep.MixFormat.SampleRate;
+                    if (client3.GetCurrentSharedModeEnginePeriod(out IntPtr pCurFmt, out uint curFrames) == 0)
                     {
-                        if (client3.GetSharedModeEnginePeriod(pMix2, out uint defF, out uint fundF, out uint minF, out uint maxF) == 0 && sampleRate > 0)
-                        {
-                            latency.DefaultEnginePeriodFrames = defF;
-                            latency.FundamentalPeriodFrames = fundF;
-                            latency.MinEnginePeriodFrames = minF;
-                            latency.MaxEnginePeriodFrames = maxF;
-                            latency.DefaultEnginePeriodMs = Math.Round(defF * 1000.0 / sampleRate, 3);
-                            latency.MinEnginePeriodMs = Math.Round(minF * 1000.0 / sampleRate, 3);
-                            latency.MaxEnginePeriodMs = Math.Round(maxF * 1000.0 / sampleRate, 3);
-                        }
+                        if (pCurFmt != IntPtr.Zero) Marshal.FreeCoTaskMem(pCurFmt);
+                        latency.CurrentEnginePeriodFrames = curFrames;
+                        if (sampleRate > 0)
+                            latency.CurrentEnginePeriodMs = Math.Round(curFrames * 1000.0 / sampleRate, 3);
                     }
-                    finally { Marshal.FreeCoTaskMem(pMix2); }
+
+                    // Reuse pMixSaved instead of calling GetMixFormat a second time!
+                    if (pMixSaved != IntPtr.Zero &&
+                        client3.GetSharedModeEnginePeriod(pMixSaved, out uint defF, out uint fundF, out uint minF, out uint maxF) == 0 && sampleRate > 0)
+                    {
+                        latency.DefaultEnginePeriodFrames = defF;
+                        latency.FundamentalPeriodFrames = fundF;
+                        latency.MinEnginePeriodFrames = minF;
+                        latency.MaxEnginePeriodFrames = maxF;
+                        latency.DefaultEnginePeriodMs = Math.Round(defF * 1000.0 / sampleRate, 3);
+                        latency.MinEnginePeriodMs = Math.Round(minF * 1000.0 / sampleRate, 3);
+                        latency.MaxEnginePeriodMs = Math.Round(maxF * 1000.0 / sampleRate, 3);
+                    }
                 }
+            }
+            finally
+            {
+                if (pMixSaved != IntPtr.Zero) Marshal.FreeCoTaskMem(pMixSaved);
             }
 
             ep.Latency = latency;

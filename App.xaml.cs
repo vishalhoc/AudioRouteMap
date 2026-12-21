@@ -235,6 +235,20 @@ public partial class App : System.Windows.Application
                 if (_mainWindow != null) _mainWindow.RequestRefresh();
             };
 
+            var startupItem = new Forms.ToolStripMenuItem("Start with Windows (Tray)")
+            {
+                Checked = StartupService.IsEnabled(),
+                CheckOnClick = false
+            };
+            startupItem.Click += (_, _) =>
+            {
+                bool next = !StartupService.IsEnabled();
+                var r = StartupService.SetEnabled(next);
+                startupItem.Checked = StartupService.IsEnabled();
+                _trayIcon?.ShowBalloonTip(2000, "Windows Startup", r.message, r.ok ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+                if (_mainWindow != null) _mainWindow.RequestRefresh();
+            };
+
             var exitItem = new Forms.ToolStripMenuItem("Exit Audio Route Map");
             exitItem.Click += (_, _) => Dispatcher.Invoke(ExitApp);
 
@@ -242,6 +256,7 @@ public partial class App : System.Windows.Application
             menu.Items.Add(openItem);
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add(rawMicItem);
+            menu.Items.Add(startupItem);
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add(exitItem);
 

@@ -69,6 +69,7 @@ public sealed class SystemAudioConfig
 {
     public int DuckingPreference { get; set; } = 3; // 0=Mute, 1=80%, 2=50%, 3=DoNothing
     public bool MonoMixEnabled { get; set; }
+    public bool StartupEnabled { get; set; }
     public int SystemResponsiveness { get; set; } = 20;
     public MmcssTaskConfig AudioTask { get; set; } = new();
     public MmcssTaskConfig ProAudioTask { get; set; } = new();

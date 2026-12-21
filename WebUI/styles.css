@@ -7,7 +7,7 @@
   --border-bright: #334866;
   --text: #e2e8f0;
   --text-dim: #94a3b8;
-  --text-muted: #64748b;
+  --text-muted: #7f93ad;
   --render: #38bdf8;
   --capture: #34d399;
   --virtual: #a78bfa;
@@ -103,6 +103,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .search-wrap {
@@ -271,9 +272,12 @@ html, body {
   position: absolute;
   top: 12px;
   left: 14px;
+  right: 14px;
+  max-width: fit-content;
   z-index: 20;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   background: rgba(15, 22, 36, 0.94);
   border: 1px solid var(--border);

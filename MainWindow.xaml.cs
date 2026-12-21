@@ -424,6 +424,64 @@ public partial class MainWindow : Window
                         actionRes = Dispatcher.Invoke(() => VstAudioEngine.Instance.OpenPluginEditor(id));
                         break;
                     }
+                case "setSessionChannelBalance":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        int pid = GetInt(root, "pid");
+                        string? sInst = root.TryGetProperty("sessionInstanceId", out var si) && si.ValueKind == JsonValueKind.String ? si.GetString() : null;
+                        float left = GetOptFiniteFloat(root, "left") ?? 1f;
+                        float right = GetOptFiniteFloat(root, "right") ?? 1f;
+                        actionRes = await Task.Run(() => _config.SetSessionChannelBalance(epId, pid, sInst, left, right));
+                        break;
+                    }
+                case "setSessionDuckingOptOut":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        int pid = GetInt(root, "pid");
+                        string? sInst = root.TryGetProperty("sessionInstanceId", out var si) && si.ValueKind == JsonValueKind.String ? si.GetString() : null;
+                        bool optOut = GetOptBool(root, "optOut") ?? false;
+                        actionRes = await Task.Run(() => _config.SetSessionDuckingOptOut(epId, pid, sInst, optOut));
+                        break;
+                    }
+                case "setStartupEnabled":
+                    {
+                        bool enabled = GetOptBool(root, "enabled") ?? false;
+                        actionRes = await Task.Run(() => StartupService.SetEnabled(enabled));
+                        break;
+                    }
+                case "playTestTone":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        string ch = GetStr(root, "channel", "stereo");
+                        float freq = GetOptFiniteFloat(root, "freqHz") ?? 440f;
+                        int dur = GetInt(root, "durationMs");
+                        if (dur <= 0) dur = 1500;
+                        actionRes = await Task.Run(() => TestToneService.PlayTone(epId, ch, freq, dur));
+                        break;
+                    }
+                case "restartAudioService":
+                    {
+                        string svc = GetStr(root, "serviceName");
+                        actionRes = await Task.Run(() => _config.RestartAudioService(svc));
+                        break;
+                    }
+                case "browseVstFolder":
+                    {
+                        string? picked = Dispatcher.Invoke(() =>
+                        {
+                            using var dlg = new System.Windows.Forms.FolderBrowserDialog
+                            {
+                                Description = "Select VST2 / VST3 Plugins Folder",
+                                UseDescriptionForTitle = true
+                            };
+                            return dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK ? dlg.SelectedPath : null;
+                        });
+                        if (!string.IsNullOrWhiteSpace(picked))
+                            actionRes = await Task.Run(() => VstPluginService.AddSearchPath(picked));
+                        else
+                            return;
+                        break;
+                    }
                 case "saveSettings":
                     if (root.TryGetProperty("data", out var sd))
                     {
@@ -463,7 +521,7 @@ public partial class MainWindow : Window
                     WebView.CoreWebView2.PostWebMessageAsJson(resJson);
                 if (cmd != "restartAsAdmin" && (actionRes.Value.ok || cmd is "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor"))
                 {
-                    bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor";
+                    bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor" or "setStartupEnabled" or "restartAudioService" or "browseVstFolder";
                     bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }

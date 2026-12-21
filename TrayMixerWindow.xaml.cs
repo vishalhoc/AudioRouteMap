@@ -668,7 +668,7 @@ public partial class TrayMixerWindow : Window
                             }
                             w.IsMuted = s.IsMuted;
                             UpdateMuteIconButton(w.MuteBtn, s.IsMuted);
-                            w.MeterBar.Width = PeakToWidth(s.PeakLevel, 370);
+                            w.MeterBar.Width = PeakToWidth(s.PeakLevel, Math.Max(160, ActualWidth - 52));
                             bool live = s.PeakLevel > 0.00005f;
                             w.LiveDot.Fill = live ? Rgb(52, 211, 153) : (s.State == "Active" ? Rgb(56, 189, 248) : Rgb(71, 85, 105));
                             w.StateText.Text = live ? "LIVE" : s.State.ToUpperInvariant();
@@ -720,7 +720,7 @@ public partial class TrayMixerWindow : Window
                             bool muted = ep.Volume?.IsMuted ?? false;
                             w.IsMuted = muted;
                             UpdateMuteIconButton(w.MuteBtn, muted);
-                            w.MeterBar.Width = PeakToWidth(ep.PeakMeter?.MasterPeak ?? 0f, 370);
+                            w.MeterBar.Width = PeakToWidth(ep.PeakMeter?.MasterPeak ?? 0f, Math.Max(160, ActualWidth - 52));
                         }
                     }
                 }

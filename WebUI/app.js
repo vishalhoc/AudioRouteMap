@@ -111,7 +111,8 @@
     toastTimer = setTimeout(() => { toastBanner.classList.remove('show'); }, 3800);
   }
 
-  // Instant custom hover tooltip for any [data-tip] element
+  // rAF-throttled custom hover tooltip (measures once on mouseover, moves via translate3d — zero layout thrash!)
+  let tipW = 0, tipH = 0, tipRaf = null, tipX = 0, tipY = 0;
   document.addEventListener('mouseover', (e) => {
     const el = e.target.closest('[data-tip]');
     if (!el || !el.dataset.tip) {
@@ -120,13 +121,25 @@
     }
     hoverTip.textContent = el.dataset.tip;
     hoverTip.classList.add('show');
+    tipW = hoverTip.offsetWidth || 180;
+    tipH = hoverTip.offsetHeight || 28;
+    const x = Math.max(8, Math.min(window.innerWidth - tipW - 12, e.clientX + 14));
+    const y = Math.max(8, Math.min(window.innerHeight - tipH - 12, e.clientY + 14));
+    hoverTip.style.left = '0px';
+    hoverTip.style.top = '0px';
+    hoverTip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   });
   document.addEventListener('mousemove', (e) => {
     if (!hoverTip.classList.contains('show')) return;
-    const x = Math.min(window.innerWidth - hoverTip.offsetWidth - 12, e.clientX + 14);
-    const y = Math.min(window.innerHeight - hoverTip.offsetHeight - 12, e.clientY + 14);
-    hoverTip.style.left = `${Math.max(8, x)}px`;
-    hoverTip.style.top = `${Math.max(8, y)}px`;
+    tipX = e.clientX;
+    tipY = e.clientY;
+    if (tipRaf !== null) return;
+    tipRaf = requestAnimationFrame(() => {
+      tipRaf = null;
+      const x = Math.max(8, Math.min(window.innerWidth - tipW - 12, tipX + 14));
+      const y = Math.max(8, Math.min(window.innerHeight - tipH - 12, tipY + 14));
+      hoverTip.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    });
   });
   document.addEventListener('mouseout', (e) => {
     if (!e.relatedTarget || !e.relatedTarget.closest?.('[data-tip]')) {
@@ -623,6 +636,7 @@
 
     // Two-finger horizontal trackpad swipe pans cleanly instead of zooming out!
     if (dy === 0 && dx !== 0) {
+      markCameraMoving();
       if (wheelTarget) {
         wheelTarget.panX -= dx;
       } else {
@@ -1750,7 +1764,7 @@
             ${isRowExp ? `<div class="dev-row-expanded">${buildExpandedDetailsHtml(an)}</div>` : ''}
           </div>`;
         }).join('');
-        return `<div class="node-card dev-group-card ${flowCls} ${sigCls} ${hasExpRow ? 'has-expanded-row' : (isExpanded ? 'selected' : '')}"
+        return `<div class="node-card dev-group-card ${flowCls} ${sigCls} ${multiCls} ${hasExpRow ? 'has-expanded-row' : (isExpanded ? 'selected' : '')}"
                      data-id="${esc(n.id)}"
                      style="left:${pos.x}px;top:${pos.y}px;min-height:${pos.h}px">
           <div class="node-top">
@@ -2060,7 +2074,7 @@
 
     updateHighlightClasses(adj);
     if (camAnimRaf === null) applyTransform();
-    if (!state.hasFittedOnce && nodes.length > 0) {
+    if (!state.hasFittedOnce && nodes.length > 0 && mapViewport.clientWidth > 0 && mapViewport.clientHeight > 0) {
       state.hasFittedOnce = true;
       fitView(false);
     }
@@ -2529,6 +2543,10 @@
 
     const selfIds = new Set(s.graph.nodes.filter(n => n.category === 'App' && n.metrics?.IsSelf === 'true').map(n => n.refId));
     let sessRows = s.sessions.filter(x => (!state.hideSelf || !selfIds.has(x.key)));
+    const epTabSig = `ep|${state.search}|${state.flowFilter}|${state.showOffline}|${state.hideSelf}|${col}:${dir}|${state.selectedRowKey}|${eps.map(e => `${e.id}:${e.state}:${e.isDefaultConsole}:${e.isDefaultCommunications}:${e.volume?.isMuted}:${Math.round((e.volume?.masterScalar||0)*100)}:${Math.round((e.peakMeter?.masterPeak||0)*100)}:${e.mixFormat?.sampleRate}`).join(',')}|${sessRows.map(x => `${x.key}:${x.state}:${x.isMuted}:${Math.round((x.volumeScalar||0)*100)}:${Math.round((x.peakLevel||0)*100)}`).join(',')}`;
+    const epWrapCheck = document.getElementById('endpointsWrap');
+    if (state.lastTabSig.endpoints === epTabSig && epWrapCheck?.children?.length > 0) return;
+    state.lastTabSig.endpoints = epTabSig;
     if (state.flowFilter === 'Render' || state.flowFilter === 'Capture')
       sessRows = sessRows.filter(x => x.dataFlow === state.flowFilter);
     if (state.flowFilter === 'activeSignal')
@@ -2851,7 +2869,7 @@
       (!onlyActive || isEpSig(mx.mappedEndpointId)) &&
       (!q || matchesValues(mx, q)));
 
-    const sig = `legacy|${state.showOffline}|${state.flowFilter}|${state.search}|${state.selectedRowKey}|${waveRows.length}|${dsRows.length}|${asioRows.length}|${midiRows.length}|${mixerRows.length}`;
+    const sig = `legacy|${state.showOffline}|${state.flowFilter}|${state.search}|${state.selectedRowKey}|${waveRows.map(w => `${w.deviceId}:${w.mappedEndpointId}`).join(',')}|${dsRows.map(d => `${d.guid}:${d.mappedEndpointId}`).join(',')}|${asioRows.map(a => a.name).join(',')}|${midiRows.length}|${mixerRows.length}`;
     if (state.lastTabSig.legacy === sig) return;
     state.lastTabSig.legacy = sig;
 
@@ -3739,6 +3757,7 @@
         <div class="ctrl-block">
           <div class="ctrl-row">
             <input type="text" class="ctrl-input" id="plFolderInput" placeholder="C:\\Program Files\\Steinberg\\VSTPlugins" />
+            <button type="button" class="ctrl-btn" id="plBrowseFolderBtn" data-tip="Open Windows folder browser dialog to pick a VST folder.">Browse…</button>
             <button type="button" class="ctrl-btn" id="plAddFolderBtn">Add</button>
             <button type="button" class="ctrl-btn active" id="plScanBtn">Scan</button>
           </div>
@@ -3760,7 +3779,7 @@
                   <div class="plugin-row-name">${esc(v.name)}</div>
                   <div class="plugin-row-sub">${esc(v.vendor || v.category)}${v.version ? ` · v${esc(v.version)}` : ''} · ${v.sizeKb} KB</div>
                 </div>
-                <button type="button" class="mini-btn fix-btn" data-pl-add-vst="${i}">+ Map</button>
+                <button type="button" class="mini-btn fix-btn" data-pl-add-vst="${i}" title="${isVst2 ? 'Add live x64 VST2 node to Routing Map' : 'Add discovery-only VST3 placeholder pin'}">${isVst2 ? '+ Map' : '+ Info Pin'}</button>
               </div>`;
             }).join('')}</div>`}
           <div class="insp-note"><strong>VST2 (.dll, x64)</strong> &amp; <strong>Built-In DSP</strong> nodes run natively inside AudioRouteMap's real-time WASAPI audio engine (with native plugin GUI windows &amp; saved preset chunks). <strong>VST3</strong> binaries are currently discovery-only (require a separate Steinberg C++ SDK host bridge).</div>
@@ -3774,6 +3793,7 @@
     document.getElementById('plStartAllBtn')?.addEventListener('click', () => postCmd('startAllPluginEngines'));
     document.getElementById('plStopAllBtn')?.addEventListener('click', () => postCmd('stopAllPluginEngines'));
     document.getElementById('plScanBtn')?.addEventListener('click', () => postCmd('scanVstPlugins'));
+    document.getElementById('plBrowseFolderBtn')?.addEventListener('click', () => postCmd('browseVstFolder'));
     document.getElementById('plAddFolderBtn')?.addEventListener('click', () => {
       const val = document.getElementById('plFolderInput').value.trim();
       if (val) postCmd('addVstSearchPath', { path: val });
@@ -3854,6 +3874,8 @@
     inspBody.innerHTML =
       `<div class="insp-action-bar" style="flex-wrap:wrap">
         <button type="button" class="ctrl-btn raw-mic-btn" id="osRawMicAllBtn" data-tip="Apply Raw Mic Mode to ALL active microphones: Disable SysFx &amp; Voice Clarity, disable Ducking, enable Exclusive Bypass (Ex.A + Priority), and disable HW AGC/Loudness if exposed.">Bypass All Active Mics (Raw Mic Mode)</button>
+        <button type="button" class="ctrl-btn ${sc.startupEnabled ? 'active' : ''}" id="osStartupBtn" data-tip="Automatically launch AudioRouteMap quietly in the System Tray (~4.5 MB RAM) when Windows starts.">${sc.startupEnabled ? 'Startup: ON (Tray)' : 'Startup: OFF'}</button>
+        <button type="button" class="ctrl-btn" id="osRestartAudiosrvBtn" data-tip="Restart Windows Audio service (Audiosrv) — Admin required.">Restart Audiosrv</button>
       </div>
       <div class="insp-group">
         <div class="insp-group-title">User Audio Policy (HKCU · No Admin Needed)</div>
@@ -3904,6 +3926,11 @@
       </div>`;
     restoreInspectorScroll(inspKey);
     document.getElementById('osRawMicAllBtn')?.addEventListener('click', () => postCmd('bypassAllActiveMics'));
+    document.getElementById('osStartupBtn')?.addEventListener('click', () => postCmd('setStartupEnabled', { enabled: !sc.startupEnabled }));
+    document.getElementById('osRestartAudiosrvBtn')?.addEventListener('click', () => {
+      if (confirm('Restart Windows Audio Service (Audiosrv)? Audio will briefly cut out for 1–2 seconds.'))
+        postCmd('restartAudioService', { serviceName: 'Audiosrv' });
+    });
     document.getElementById('sysDuckSaveBtn')?.addEventListener('click', () => {
       postCmd('setSystemAudio', { setting: 'ducking', value: String(document.getElementById('sysDuckSelect').value) });
     });
@@ -4180,6 +4207,12 @@
             <button class="ctrl-btn ${ep.isDefaultConsole && ep.isDefaultCommunications ? 'active' : ''}" id="epDefAllBtn" data-tip="Set as Default for Console, Multimedia, and Communications.">Default (All)</button>
             <button class="ctrl-btn ${ep.state === 'Disabled' ? '' : 'danger'}" id="epEnableBtn" data-tip="Enable or disable this audio endpoint in Windows (SetEndpointVisibility).">${ep.state === 'Disabled' ? 'Enable Device' : 'Disable Device'}</button>
           </div>
+          ${ep.state === 'Active' && ep.dataFlow === 'Render' ? `
+          <div class="ctrl-btn-row">
+            <button class="ctrl-btn" data-test-tone="left" data-tip="Play a 1.5s 440 Hz sine wave on LEFT channel to verify routing.">Test L</button>
+            <button class="ctrl-btn" data-test-tone="right" data-tip="Play a 1.5s 440 Hz sine wave on RIGHT channel to verify routing.">Test R</button>
+            <button class="ctrl-btn" data-test-tone="stereo" data-tip="Play a 1.5s 440 Hz Stereo sine wave to verify routing.">Test Stereo 440Hz</button>
+          </div>` : ''}
 
           ${fmtOptions ? `
           <div class="ctrl-row">
@@ -4445,7 +4478,13 @@
         postCmd('setDefaultEndpoint', { endpointId: ep.id, role: 'All' });
       });
       document.getElementById('epEnableBtn')?.addEventListener('click', () => {
+        if (ep.state !== 'Disabled' && !confirm(`Disable Windows audio endpoint "${ep.friendlyName}"?`)) return;
         postCmd('setEndpointEnabled', { endpointId: ep.id, enabled: ep.state === 'Disabled' });
+      });
+      inspBody.querySelectorAll('[data-test-tone]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          postCmd('playTestTone', { endpointId: ep.id, channel: btn.dataset.testTone, freqHz: 440, durationMs: 1500 });
+        });
       });
       document.getElementById('epFmtApplyBtn')?.addEventListener('click', () => {
         const idx = Number(document.getElementById('epFmtSelect').value);
@@ -4593,6 +4632,12 @@
               </div>
               ${inFxBar}
               <div class="insp-note">Changes apply immediately for most Windows apps (saved permanently in Windows policy).</div>
+              ${s.processId > 0 ? `
+              <div class="ctrl-row" style="margin-top:4px">
+                <label data-tip="Per-app stereo L/R balance via IChannelAudioVolume.">L/R Balance</label>
+                <input type="range" class="ctrl-slider" id="sessBalSlider" min="-100" max="100" step="5" value="0" />
+                <button type="button" class="mini-btn" id="sessDuckOptOutBtn" data-tip="Opt this app OUT of Windows Communications Ducking (SetDuckingPreference).">Duck Opt-Out</button>
+              </div>` : ''}
             </div>
           </div>`;
         })() : '') +
@@ -4637,6 +4682,15 @@
       });
       document.getElementById('sessOutResetBtn')?.addEventListener('click', () => {
         postCmd('setAppEndpoint', { pid: s.processId, flow: 'Render', endpointId: '' });
+      });
+      document.getElementById('sessBalSlider')?.addEventListener('change', (ev) => {
+        const b = Number(ev.target.value) / 100;
+        const left = b > 0 ? (1 - b) : 1;
+        const right = b < 0 ? (1 + b) : 1;
+        postCmd('setSessionChannelBalance', { endpointId: s.endpointId, pid: s.processId, sessionInstanceId: s.sessionInstanceIdentifier, left, right });
+      });
+      document.getElementById('sessDuckOptOutBtn')?.addEventListener('click', () => {
+        postCmd('setSessionDuckingOptOut', { endpointId: s.endpointId, pid: s.processId, sessionInstanceId: s.sessionInstanceIdentifier, optOut: true });
       });
       document.getElementById('sessInResetBtn')?.addEventListener('click', () => {
         postCmd('setAppEndpoint', { pid: s.processId, flow: 'Capture', endpointId: '' });
@@ -5045,6 +5099,7 @@
       document.getElementById('plLocateBtn')?.addEventListener('click', () => locateOnMap(`plugin:${pn.id}`));
       document.getElementById('plBypassBtn')?.addEventListener('click', () => postCmd('updatePluginNode', { ...pn, bypassed: !isByp, enabled: true }));
       document.getElementById('plDeleteBtn')?.addEventListener('click', () => {
+        if (!confirm(`Delete plugin node "${pn.name}" from the Routing Map?`)) return;
         postCmd('removePluginNode', { id: pn.id });
         inspectPluginsPlayground();
       });

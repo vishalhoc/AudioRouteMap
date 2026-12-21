@@ -33,6 +33,7 @@ internal static class SystemAudioConfigService
 
         cfg.AudioTask = ReadMmcssTask("Audio");
         cfg.ProAudioTask = ReadMmcssTask("Pro Audio");
+        cfg.StartupEnabled = StartupService.IsEnabled();
         return cfg;
     }
 

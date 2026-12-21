@@ -75,6 +75,157 @@ internal sealed class AudioConfigController
         finally { Marshal.ReleaseComObject(enumerator); }
     }
 
+    public (bool ok, string message) SetSessionChannelBalance(string endpointId, int pid, string? sessionInstanceId, float leftScalar, float rightScalar)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId)) return (false, "Invalid endpoint ID.");
+        if (!float.IsFinite(leftScalar) || !float.IsFinite(rightScalar)) return (false, "Invalid channel balance value.");
+
+        try
+        {
+            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            try
+            {
+                if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                    return (false, "Endpoint not found.");
+                try
+                {
+                    var iid = AudioConstants.IID_IAudioSessionManager2;
+                    if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out var obj) != 0 || obj == null)
+                        return (false, "Failed to activate IAudioSessionManager2.");
+                    try
+                    {
+                        var mgr = (IAudioSessionManager2)obj;
+                        if (mgr.GetSessionEnumerator(out var sEnum) != 0 || sEnum == null)
+                            return (false, "Failed to enumerate sessions.");
+                        try
+                        {
+                            sEnum.GetCount(out int count);
+                            for (int i = 0; i < count; i++)
+                            {
+                                if (sEnum.GetSession(i, out var ctrl) != 0 || ctrl == null) continue;
+                                try
+                                {
+                                    var ctrl2 = ctrl as IAudioSessionControl2;
+                                    uint spid = 0;
+                                    string sInst = "";
+                                    if (ctrl2 != null)
+                                    {
+                                        ctrl2.GetProcessId(out spid);
+                                        ctrl2.GetSessionInstanceIdentifier(out sInst);
+                                    }
+                                    bool match = (!string.IsNullOrEmpty(sessionInstanceId) && string.Equals(sInst, sessionInstanceId, StringComparison.OrdinalIgnoreCase)) ||
+                                                 (spid == pid && string.IsNullOrEmpty(sessionInstanceId));
+                                    if (match && ctrl is IChannelAudioVolume cav)
+                                    {
+                                        Guid ctx = Guid.Empty;
+                                        cav.GetChannelCount(out uint chCount);
+                                        if (chCount == 0) return (false, "Session exposes 0 channels.");
+                                        float[] vols = new float[chCount];
+                                        for (uint ch = 0; ch < chCount; ch++)
+                                            vols[ch] = Math.Clamp((ch % 2 == 0) ? leftScalar : rightScalar, 0f, 1f);
+                                        int hr = cav.SetAllVolumes(chCount, vols, ref ctx);
+                                        return hr == 0
+                                            ? (true, $"Session balance updated (L {Math.Round(vols[0] * 100)}% / R {Math.Round((chCount > 1 ? vols[1] : vols[0]) * 100)}%).")
+                                            : (false, $"IChannelAudioVolume HRESULT 0x{hr:X8}");
+                                    }
+                                }
+                                finally { Marshal.ReleaseComObject(ctrl); }
+                            }
+                            return (false, "Matching session no longer active.");
+                        }
+                        finally { Marshal.ReleaseComObject(sEnum); }
+                    }
+                    finally { Marshal.ReleaseComObject(obj); }
+                }
+                finally { Marshal.ReleaseComObject(dev); }
+            }
+            finally { Marshal.ReleaseComObject(enumerator); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetSessionDuckingOptOut(string endpointId, int pid, string? sessionInstanceId, bool optOut)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId)) return (false, "Invalid endpoint ID.");
+        try
+        {
+            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            try
+            {
+                if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                    return (false, "Endpoint not found.");
+                try
+                {
+                    var iid = AudioConstants.IID_IAudioSessionManager2;
+                    if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out var obj) != 0 || obj == null)
+                        return (false, "Failed to activate IAudioSessionManager2.");
+                    try
+                    {
+                        var mgr = (IAudioSessionManager2)obj;
+                        if (mgr.GetSessionEnumerator(out var sEnum) != 0 || sEnum == null)
+                            return (false, "Failed to enumerate sessions.");
+                        try
+                        {
+                            sEnum.GetCount(out int count);
+                            for (int i = 0; i < count; i++)
+                            {
+                                if (sEnum.GetSession(i, out var ctrl) != 0 || ctrl == null) continue;
+                                try
+                                {
+                                    var ctrl2 = ctrl as IAudioSessionControl2;
+                                    if (ctrl2 == null) continue;
+                                    ctrl2.GetProcessId(out uint spid);
+                                    ctrl2.GetSessionInstanceIdentifier(out string sInst);
+                                    bool match = (!string.IsNullOrEmpty(sessionInstanceId) && string.Equals(sInst, sessionInstanceId, StringComparison.OrdinalIgnoreCase)) ||
+                                                 (spid == pid && string.IsNullOrEmpty(sessionInstanceId));
+                                    if (match)
+                                    {
+                                        int hr = ctrl2.SetDuckingPreference(optOut);
+                                        return hr == 0
+                                            ? (true, optOut ? "App opted OUT of Windows communications ducking." : "App follows Windows communications ducking.")
+                                            : (false, $"SetDuckingPreference HRESULT 0x{hr:X8}");
+                                    }
+                                }
+                                finally { Marshal.ReleaseComObject(ctrl); }
+                            }
+                            return (false, "Matching session no longer active.");
+                        }
+                        finally { Marshal.ReleaseComObject(sEnum); }
+                    }
+                    finally { Marshal.ReleaseComObject(obj); }
+                }
+                finally { Marshal.ReleaseComObject(dev); }
+            }
+            finally { Marshal.ReleaseComObject(enumerator); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) RestartAudioService(string serviceName)
+    {
+        if (serviceName is not ("Audiosrv" or "AudioEndpointBuilder"))
+            return (false, $"Service '{serviceName}' is not in the safe restart whitelist.");
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -NonInteractive -Command \"Restart-Service -Name '{serviceName}' -Force\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return (false, "Failed to start service restart command.");
+            string err = proc.StandardError.ReadToEnd();
+            proc.WaitForExit(10000);
+            if (proc.ExitCode == 0)
+                return (true, $"Restarted Windows service '{serviceName}'.");
+            return (false, $"Restart failed (Admin required?): {(string.IsNullOrWhiteSpace(err) ? $"exit {proc.ExitCode}" : err.Trim())}");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
     public (bool ok, string message) SetEndpointVolume(string endpointId, float? volumeScalar, bool? mute)
     {
         if (string.IsNullOrWhiteSpace(endpointId))
