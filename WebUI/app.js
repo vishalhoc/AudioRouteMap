@@ -359,6 +359,7 @@
     state.showAsio = true;
     state.showKs = true;
     state.showLoadedApiLinks = true;
+    state.showRouterBridges = false;
     state.hideSelf = true;
     state.hideSystemSounds = true;
     state.groupByApp = true;
@@ -369,6 +370,7 @@
     if (showAsioToggle) showAsioToggle.checked = true;
     if (showKsToggle) showKsToggle.checked = true;
     if (showLoadedApiLinksToggle) showLoadedApiLinksToggle.checked = true;
+    if (showRouterBridgesToggle) showRouterBridgesToggle.checked = false;
     if (hideSelfToggle) hideSelfToggle.checked = true;
     if (hideSysSoundsToggle) hideSysSoundsToggle.checked = true;
     if (groupByAppToggle) groupByAppToggle.checked = true;
@@ -441,15 +443,18 @@
     state.selectedEdgeId = null;
     state.selectedInspect = null;
     state.selectedRowKey = '';
+    clearDirtyInspector();
     inspector.classList.add('collapsed');
     if (state.activeTab === 'map') renderRoutingMap();
     else { state.lastTabSig[state.activeTab] = ''; renderActiveView(); }
   });
   clearTraceBtn?.addEventListener('click', () => {
     state.selectedNodeId = null;
+    state.selectedGroupItemId = null;
     state.selectedEdgeId = null;
     state.selectedInspect = null;
     state.selectedRowKey = '';
+    clearDirtyInspector();
     inspector.classList.add('collapsed');
     if (state.activeTab === 'map') renderRoutingMap();
   });
@@ -465,22 +470,24 @@
         searchInput.value = '';
         state.search = '';
         renderActiveView();
-      } else if (state.selectedNodeId || state.selectedEdgeId || state.selectedInspect || !inspector.classList.contains('collapsed')) {
+      } else if (state.selectedNodeId || state.selectedGroupItemId || state.selectedEdgeId || state.selectedInspect || !inspector.classList.contains('collapsed')) {
         state.selectedNodeId = null;
+        state.selectedGroupItemId = null;
         state.selectedEdgeId = null;
         state.selectedInspect = null;
         state.selectedRowKey = '';
+        clearDirtyInspector();
         inspector.classList.add('collapsed');
         if (state.activeTab === 'map') renderRoutingMap();
       }
-    } else if (e.key.toLowerCase() === 'f' && state.activeTab === 'map' &&
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && state.activeTab === 'map' &&
                !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
       fitView(true);
     }
   });
 
   mapViewport.addEventListener('dblclick', (e) => {
-    if (!e.target.closest('.node-card')) fitView(true);
+    if (!e.target.closest('.node-card, .wire-hit, .multi-select-bar, .empty-map-overlay')) fitView(true);
   });
 
   // Zoom & Pan controls with true 60/120fps requestAnimationFrame smooth camera animation
@@ -649,7 +656,8 @@
   let panStartX = 0;
   let panStartY = 0;
   mapViewport.addEventListener('mousedown', (e) => {
-    if (e.target.closest('.node-card') || e.target.closest('.wire-hit')) return;
+    if (e.button !== 0) return;
+    if (e.target.closest('.node-card, .wire-hit, .multi-select-bar, .empty-map-overlay')) return;
     cancelCameraAnim();
     isPanning = true;
     panMoved = false;
@@ -675,6 +683,7 @@
         state.selectedGroupItemId = null;
         state.selectedEdgeId = null;
         state.selectedInspect = null;
+        clearDirtyInspector();
         inspector.classList.add('collapsed');
         renderRoutingMap();
       }
@@ -698,7 +707,7 @@
     const vh = mapViewport.clientHeight || 700;
     const zx = (vw - 36) / contentW;
     const zy = (vh - 76) / contentH;
-    const targetZoom = Math.min(1.0, Math.max(0.28, Math.min(zx, zy)));
+    const targetZoom = Math.min(1.0, Math.max(0.20, Math.min(zx, zy)));
     const scaledW = contentW * targetZoom;
     const scaledH = contentH * targetZoom;
     const targetPanX = Math.max(16, (vw - scaledW) / 2 - (minX - 20) * targetZoom);
@@ -1329,10 +1338,12 @@
     // Fast GPU-friendly incremental patch: if topology & selection didn't change,
     // update ONLY live meter widths, badges & active-signal classes without rebuilding 300+ DOM cards & SVG paths!
     const selNodeObj = state.selectedNodeId ? nodes.find(x => x.id === state.selectedNodeId) : null;
-    const selDigest = selNodeObj ? `${selNodeObj.subtitle}|${selNodeObj.metrics?.Muted}|${selNodeObj.metrics?.AllowExclusive}|${selNodeObj.metrics?.ExclusiveInUse}|${selNodeObj.metrics?.SysFx}|${selNodeObj.metrics?.IsDefaultDevice}|${selNodeObj.metrics?.IsDefaultComms}|${selNodeObj.badge}|${selNodeObj.healthLevel || ''}` : '';
+    const activeSelEl = document.activeElement;
+    const selectFocusedInMap = activeSelEl && activeSelEl.tagName === 'SELECT' && nodesLayer.contains(activeSelEl);
+    const selDigest = selNodeObj ? `${selNodeObj.metrics?.Muted}|${selNodeObj.metrics?.AllowExclusive}|${selNodeObj.metrics?.ExclusiveInUse}|${selNodeObj.metrics?.SysFx}|${selNodeObj.metrics?.IsDefaultDevice}|${selNodeObj.metrics?.IsDefaultComms}|${selNodeObj.healthLevel || ''}` : '';
     const multiSig = [...state.selectedMultiIds].sort().join(',');
     const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
-    if (state._lastMapSig === layoutSig && nodesLayer.children.length === nodes.length) {
+    if ((state._lastMapSig === layoutSig || selectFocusedInMap) && nodesLayer.children.length === nodes.length) {
       state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
       state._mapEdgesById = new Map(edges.map(x => [x.id, x]));
       const nodeElById = new Map();
@@ -1373,8 +1384,12 @@
           }
         }
       }
+      const wireElById = new Map();
+      for (const el of wiresSvg.children) {
+        if (el.dataset?.edgeId) wireElById.set(el.dataset.edgeId, el);
+      }
       for (const e of edges) {
-        const w = wiresSvg.querySelector(`.wire[data-edge-id="${CSS.escape(e.id)}"]`);
+        const w = wireElById.get(e.id);
         if (w) {
           w.classList.toggle('active-signal', !!e.hasLiveAudio);
           w.classList.toggle('health-warn', e.healthLevel === 'warn');
@@ -1818,20 +1833,27 @@
     for (const el of nodesLayer.children) {
       if (el.dataset?.id) elMap.set(el.dataset.id, el);
     }
+    // Two-pass READ -> WRITE reflow so zero interleaved forced synchronous layouts happen!
+    const measuredHeights = new Map();
+    for (const [cardId, el] of elMap.entries()) {
+      measuredHeights.set(cardId, el && el.offsetHeight > 0 ? el.offsetHeight : 0);
+    }
+    const pendingTopWrites = [];
     let reflowedMaxH = maxH;
     for (let l = 0; l < 7; l++) {
       let cursorY = startY;
       let prevFlow = null;
       for (const n of layers[l]) {
-        if (prevFlow === 'Render' && n.flow === 'Capture') cursorY += 22;
+        if (prevFlow && prevFlow !== n.flow && (prevFlow === 'Render' || n.flow === 'Capture')) cursorY += 18;
         prevFlow = n.flow;
         const pos = state.nodePositions.get(n.id);
         const el = elMap.get(n.id);
         if (!pos) continue;
-        const actualH = el && el.offsetHeight > 0 ? Math.max(pos.h, el.offsetHeight) : pos.h;
+        const mh = measuredHeights.get(n.id) || 0;
+        const actualH = mh > 0 ? Math.max(pos.h, mh) : pos.h;
         if (pos.y !== cursorY) {
           pos.y = cursorY;
-          if (el) el.style.top = `${cursorY}px`;
+          if (el) pendingTopWrites.push([el, cursorY]);
         }
         pos.h = actualH;
         cursorY += actualH + 18;
@@ -1839,22 +1861,23 @@
       if (cursorY + 40 > reflowedMaxH) reflowedMaxH = cursorY + 40;
     }
     maxH = reflowedMaxH;
+    for (const [el, y] of pendingTopWrites) el.style.top = `${y}px`;
 
-    // Measure EXACT world Y center of every row inside grouped cards (DeviceGroup & AppGroup)
-    // so every single wire connects EXACTLY to its own row's left/right port!
+    // Zoom-independent row Y center measurement (uses offsetTop chain inside card)
     const rowAnchorY = new Map();
     for (const [cardId, el] of elMap.entries()) {
       const pos = state.nodePositions.get(cardId);
       if (!pos) continue;
-      const cardRect = el.getBoundingClientRect();
       el.querySelectorAll('[data-row-node-id]').forEach(rowEl => {
         const rid = rowEl.dataset.rowNodeId;
         if (!rid) return;
-        const rowRect = rowEl.getBoundingClientRect();
-        const relY = state.zoom > 0
-          ? ((rowRect.top + rowRect.height / 2) - cardRect.top) / state.zoom
-          : (rowEl.offsetTop + rowEl.offsetHeight / 2);
-        rowAnchorY.set(rid, pos.y + relY);
+        let offY = rowEl.offsetHeight / 2;
+        let cur = rowEl;
+        while (cur && cur !== el) {
+          offY += cur.offsetTop;
+          cur = cur.offsetParent;
+        }
+        rowAnchorY.set(rid, pos.y + offY);
       });
     }
 
@@ -1962,22 +1985,28 @@
       const a = state.nodePositions.get(e.fromId);
       const b = state.nodePositions.get(e.toId);
       if (!a || !b) continue;
+      const isSameLayer = Math.abs(a.x - b.x) < 10;
       const isRev = a.x > b.x;
       const rowY1 = e._origFromId ? rowAnchorY.get(e._origFromId) : undefined;
       const rowY2 = e._origToId ? rowAnchorY.get(e._origToId) : undefined;
-      const x1 = isRev ? a.x : a.x + a.w;
+      const x1 = isSameLayer ? (a.x + a.w) : (isRev ? a.x : a.x + a.w);
       const y1 = rowY1 !== undefined ? rowY1 : (startPortY.get(e.id) ?? (a.y + a.h / 2));
-      const x2 = isRev ? b.x + b.w + 2 : b.x - 2;
+      const x2 = isSameLayer ? (b.x + b.w + 2) : (isRev ? b.x + b.w + 2 : b.x - 2);
       const y2 = rowY2 !== undefined ? rowY2 : (endPortY.get(e.id) ?? (b.y + b.h / 2));
       const hasOpposite = (pairDirs.get(pairKey(e.fromId, e.toId))?.size || 0) > 1;
       const arcOff = hasOpposite ? (isRev ? 18 : -18) : 0;
 
       const la = layerByNodeId.get(e.fromId) ?? 0;
       const lb = layerByNodeId.get(e.toId) ?? 0;
-      const corridorY = !hasOpposite ? findClearCorridorY(la, lb, (y1 + y2) / 2) : null;
+      const corridorY = (!isSameLayer && !hasOpposite) ? findClearCorridorY(la, lb, (y1 + y2) / 2) : null;
 
       let d, mx, my;
-      if (corridorY !== null) {
+      if (isSameLayer) {
+        const loopX = Math.max(x1, x2) + 46;
+        d = `M ${x1} ${y1} C ${loopX} ${y1}, ${loopX} ${y2}, ${x2} ${y2}`;
+        mx = loopX;
+        my = (y1 + y2) / 2;
+      } else if (corridorY !== null) {
         const dir = isRev ? -1 : 1;
         const gutter1 = x1 + dir * 40;
         const gutter2 = x2 - dir * 40;
@@ -2059,6 +2088,7 @@
   }
 
   nodesLayer.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
     const portEl = ev.target.closest('.port-handle');
     if (portEl) {
       ev.preventDefault();
@@ -2302,6 +2332,8 @@
     const eid = path.dataset.edgeId;
     state.selectedEdgeId = (state.selectedEdgeId === eid) ? null : eid;
     state.selectedNodeId = null;
+    state.selectedGroupItemId = null;
+    clearDirtyInspector();
     if (state.selectedEdgeId) {
       state.selectedInspect = null;
       inspectEdge(state._mapEdgesById?.get(state.selectedEdgeId));
@@ -2311,7 +2343,7 @@
     }
     renderRoutingMap();
   });
-  // FIX 1: 1-second hover delay before highlighting connected chains (eliminates flashing & headache)
+  // Responsive hover delay (280ms) to trace connected chains without flashing while skimming across cards
   nodesLayer.addEventListener('mouseover', (ev) => {
     if (wireDragState) return;
     const el = ev.target.closest('.node-card');
@@ -2324,7 +2356,7 @@
         state.hoverNodeId = id;
         updateHighlightClasses(state._mapAdj);
       }
-    }, 1000);
+    }, 280);
   });
   nodesLayer.addEventListener('mouseout', (ev) => {
     const el = ev.target.closest('.node-card');
@@ -2961,6 +2993,9 @@
 
     const wrap = document.getElementById('driversWrap');
     const sc = s.systemConfig || {};
+    const drvSig = `${state.search}|${state.flowFilter}|${state.showOffline}|${state.selectedRowKey}|${sc.duckingPreference}|${sc.monoMixEnabled}|${sc.systemResponsiveness}|${kds.map(k => `${k.instanceId}:${k.status}:${k.powerIdleConservationSec}:${k.driverVersion}`).join(',')}|${svcs.map(sv => `${sv.name}:${sv.status}:${sv.processId}`).join(',')}|${routers.map(r => `${r.processId}:${r.buses.map(b => `${b.busId}:${b.sampleRate}:${b.isMuted}`).join('.')}`).join(',')}`;
+    if (state.lastTabSig.drivers === drvSig && wrap.children.length > 0) return;
+    state.lastTabSig.drivers = drvSig;
     const duckMap = { 0: 'Mute all', 1: '-80%', 2: '-50%', 3: 'Do nothing' };
     const sleepWarnCnt = kds.filter(k => !k.isVirtual && (k.powerIdleConservationSec || 0) > 0).length;
     wrap.innerHTML = `
@@ -5017,16 +5052,14 @@
       const wSl = document.getElementById('plWetSlider');
       const tSl = document.getElementById('plThrSlider');
       const rSl = document.getElementById('plRatSlider');
-      gSl?.addEventListener('input', () => { document.getElementById('plGainVal').textContent = `${gSl.value} dB`; });
-      wSl?.addEventListener('input', () => { document.getElementById('plWetVal').textContent = `${wSl.value}%`; });
-      tSl?.addEventListener('input', () => { document.getElementById('plThrVal').textContent = `${tSl.value} dB`; });
-      rSl?.addEventListener('input', () => { document.getElementById('plRatVal').textContent = `${rSl.value}:1`; });
+      gSl?.addEventListener('input', () => { document.getElementById('plGainVal').textContent = `${gSl.value} dB`; markInspectorDirty(); });
+      wSl?.addEventListener('input', () => { document.getElementById('plWetVal').textContent = `${wSl.value}%`; markInspectorDirty(); });
+      tSl?.addEventListener('input', () => { document.getElementById('plThrVal').textContent = `${tSl.value} dB`; markInspectorDirty(); });
+      rSl?.addEventListener('input', () => { document.getElementById('plRatVal').textContent = `${rSl.value}:1`; markInspectorDirty(); });
       document.getElementById('plSaveBtn')?.addEventListener('click', () => {
         postCmd('updatePluginNode', {
-          id: pn.id,
+          ...pn,
           name: document.getElementById('plNameInput').value,
-          enabled: true,
-          bypassed: pn.bypassed,
           inputSourceId: document.getElementById('plInputSel').value,
           outputTargetId: document.getElementById('plOutputSel').value,
           gainDb: Number(gSl.value),
@@ -5034,6 +5067,7 @@
           thresholdDb: Number(tSl.value),
           ratio: Number(rSl.value)
         });
+        clearDirtyInspector();
       });
     }
     else if (graphNode) {

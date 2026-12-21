@@ -52,7 +52,7 @@ public partial class MainWindow : Window
         };
         _pollTimer.Tick += async (_, _) =>
         {
-            if (_autoRefresh && _webReady)
+            if (_autoRefresh && _webReady && WindowState != WindowState.Minimized)
             {
                 _pollCounter++;
                 await RefreshAndPushAsync(full: (_pollCounter % 20 == 0));
@@ -132,11 +132,13 @@ public partial class MainWindow : Window
                     await RefreshAndPushAsync(full: true, clearCaches: true);
                     return;
                 case "setAutoRefresh":
-                    if (root.TryGetProperty("enabled", out var en))
-                        _autoRefresh = en.GetBoolean();
-                    if (root.TryGetProperty("intervalMs", out var ms) && ms.TryGetInt32(out int interval))
-                        _pollTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(interval, 500, 10000));
-                    return;
+                    {
+                        var enVal = GetOptBool(root, "enabled");
+                        if (enVal.HasValue) _autoRefresh = enVal.Value;
+                        if (root.TryGetProperty("intervalMs", out var ms) && ms.TryGetInt32(out int interval))
+                            _pollTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(interval, 500, 10000));
+                        return;
+                    }
                 case "exportJson":
                     ExportSnapshotJson();
                     return;
@@ -146,6 +148,8 @@ public partial class MainWindow : Window
                         string? exe = Environment.ProcessPath;
                         if (!string.IsNullOrEmpty(exe))
                         {
+                            // Release single-instance mutex BEFORE launching elevated copy so it doesn't self-exit!
+                            if (Application.Current is App app) app.ReleaseSingleInstanceMutex();
                             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                             {
                                 FileName = exe,
@@ -425,18 +429,18 @@ public partial class MainWindow : Window
                     {
                         SettingsService.Update(s =>
                         {
-                            if (sd.TryGetProperty("hideSelf", out var v)) s.HideSelf = v.GetBoolean();
-                            if (sd.TryGetProperty("hideSystemSounds", out v)) s.HideSystemSounds = v.GetBoolean();
-                            if (sd.TryGetProperty("groupByApp", out v)) s.GroupByApp = v.GetBoolean();
-                            if (sd.TryGetProperty("groupDevices", out v)) s.GroupDevices = v.GetBoolean();
-                            if (sd.TryGetProperty("groupApps", out v)) s.GroupApps = v.GetBoolean();
-                            if (sd.TryGetProperty("showOffline", out v)) s.ShowOffline = v.GetBoolean();
-                            if (sd.TryGetProperty("showLegacyMap", out v)) s.ShowLegacyMap = v.GetBoolean();
-                            if (sd.TryGetProperty("showAsio", out v)) s.ShowAsio = v.GetBoolean();
-                            if (sd.TryGetProperty("showKs", out v)) s.ShowKs = v.GetBoolean();
-                            if (sd.TryGetProperty("showLoadedApiLinks", out v)) s.ShowLoadedApiLinks = v.GetBoolean();
-                            if (sd.TryGetProperty("showRouterBridges", out v)) s.ShowRouterBridges = v.GetBoolean();
-                            if (sd.TryGetProperty("flowFilter", out v) && v.ValueKind == JsonValueKind.String) s.FlowFilter = v.GetString() ?? "all";
+                            if (GetOptBool(sd, "hideSelf") is bool b1) s.HideSelf = b1;
+                            if (GetOptBool(sd, "hideSystemSounds") is bool b2) s.HideSystemSounds = b2;
+                            if (GetOptBool(sd, "groupByApp") is bool b3) s.GroupByApp = b3;
+                            if (GetOptBool(sd, "groupDevices") is bool b4) s.GroupDevices = b4;
+                            if (GetOptBool(sd, "groupApps") is bool b5) s.GroupApps = b5;
+                            if (GetOptBool(sd, "showOffline") is bool b6) s.ShowOffline = b6;
+                            if (GetOptBool(sd, "showLegacyMap") is bool b7) s.ShowLegacyMap = b7;
+                            if (GetOptBool(sd, "showAsio") is bool b8) s.ShowAsio = b8;
+                            if (GetOptBool(sd, "showKs") is bool b9) s.ShowKs = b9;
+                            if (GetOptBool(sd, "showLoadedApiLinks") is bool b10) s.ShowLoadedApiLinks = b10;
+                            if (GetOptBool(sd, "showRouterBridges") is bool b11) s.ShowRouterBridges = b11;
+                            if (sd.TryGetProperty("flowFilter", out var v) && v.ValueKind == JsonValueKind.String) s.FlowFilter = v.GetString() ?? "all";
                             if (sd.TryGetProperty("pollIntervalMs", out v) && v.TryGetInt32(out int ms))
                             {
                                 s.PollIntervalMs = Math.Clamp(ms, 500, 10000);
@@ -459,7 +463,7 @@ public partial class MainWindow : Window
                     WebView.CoreWebView2.PostWebMessageAsJson(resJson);
                 if (cmd != "restartAsAdmin" && (actionRes.Value.ok || cmd is "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor"))
                 {
-                    bool needsFull = cmd is "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor";
+                    bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor";
                     bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }

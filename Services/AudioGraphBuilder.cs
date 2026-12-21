@@ -826,8 +826,9 @@ internal sealed class AudioGraphBuilder
                     if (nodesById.ContainsKey(targetKs))
                     {
                         AddEdge(busNodeId, targetKs, "Render", edgeLbl, busSignal, busLive, "RouterOut");
+                        // Virtual bus B1..B3 outputs feed Capture endpoints: direction is drv -> ks (NOT ks -> drv!)
                         if (bus.Kind == "Virtual" && !string.IsNullOrEmpty(bus.TargetKernelDeviceId))
-                            AddEdge(targetKs, $"drv:{bus.TargetKernelDeviceId}", "Render", bus.BusId, busSignal, busLive, "RouterOut");
+                            AddEdge($"drv:{bus.TargetKernelDeviceId}", targetKs, "Capture", bus.BusId, busSignal, busLive, "RouterOut");
                     }
                     else
                         AddEdge(busNodeId, $"ep:{bus.TargetEndpointId}", "Render", edgeLbl, busSignal, busLive, "RouterOut");
@@ -835,6 +836,13 @@ internal sealed class AudioGraphBuilder
                     if (busSignal)
                     {
                         ActivateNode(targetKs, busLive);
+                        if (bus.Kind == "Virtual")
+                        {
+                            string capEpNode = $"ep:{bus.TargetEndpointId}";
+                            ActivateNode(capEpNode, busLive);
+                            if (busLive && nodesById.TryGetValue(capEpNode, out var capNode) && bus.PeakLevel > capNode.PeakLevel)
+                                capNode.PeakLevel = bus.PeakLevel;
+                        }
                         foreach (var e in graph.Edges.Where(x => x.FromId == targetKs))
                         {
                             e.IsActiveSignal = true;

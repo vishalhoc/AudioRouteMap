@@ -318,8 +318,21 @@ public partial class App : System.Windows.Application
         }
     }
 
+    internal void ReleaseSingleInstanceMutex()
+    {
+        try
+        {
+            _singleInstanceMutex?.ReleaseMutex();
+            _singleInstanceMutex?.Dispose();
+        }
+        catch { }
+        _singleInstanceMutex = null;
+    }
+
     private static void TrimMemoryToTray()
     {
+        // Never run aggressive compacting GC / EmptyWorkingSet while live VST2 audio engines are pumping!
+        if (VstAudioEngine.Instance.RunningCount > 0) return;
         // Delay slightly so closed WebView2 child processes finish tearing down before GC compacts
         Task.Run(async () =>
         {

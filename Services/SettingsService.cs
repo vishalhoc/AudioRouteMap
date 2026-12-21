@@ -95,7 +95,23 @@ internal static class SettingsService
                     }
                 }
             }
-            catch { }
+            catch (IOException)
+            {
+                // Transient lock (e.g. OneDrive sync): NEVER overwrite existing settings.json!
+                return Current ?? new AppSettings();
+            }
+            catch
+            {
+                // Preserve corrupt file for recovery instead of silently wiping it
+                try
+                {
+                    if (File.Exists(SettingsFilePath))
+                        File.Copy(SettingsFilePath, SettingsFilePath + ".bak", overwrite: true);
+                }
+                catch { }
+                Current = new AppSettings();
+                return Current;
+            }
 
             Current = new AppSettings();
             Save(Current);

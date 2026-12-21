@@ -152,13 +152,13 @@ internal sealed class AudioConfigController
                 if (allowExclusive.HasValue)
                 {
                     var k = AudioConstants.PKEY_AudioEndpoint_AllowExclusiveMode;
-                    var pv = new PropVariant { vt = 11, ptr1 = new IntPtr(allowExclusive.Value ? -1 : 0) };
+                    var pv = new PropVariant { vt = 19 /* VT_UI4 / REG_DWORD */, ptr1 = new IntPtr(allowExclusive.Value ? 1 : 0) };
                     hr = pc.SetPropertyValue(endpointId, 0, ref k, ref pv);
                 }
                 if (hr == 0 && exclusivePriority.HasValue)
                 {
                     var k = AudioConstants.PKEY_AudioEndpoint_ExclusiveModePriority;
-                    var pv = new PropVariant { vt = 11, ptr1 = new IntPtr(exclusivePriority.Value ? -1 : 0) };
+                    var pv = new PropVariant { vt = 19 /* VT_UI4 / REG_DWORD */, ptr1 = new IntPtr(exclusivePriority.Value ? 1 : 0) };
                     hr = pc.SetPropertyValue(endpointId, 0, ref k, ref pv);
                 }
                 return hr == 0
@@ -249,10 +249,14 @@ internal sealed class AudioConfigController
                 // Get current device format to preserve channel mask & valid structure
                 uint channelMask = channels switch
                 {
-                    1 => 0x4u,
-                    2 => 0x3u,
-                    6 => 0x3Fu,
-                    8 => 0x63Fu,
+                    1 => 0x4u,   // Mono
+                    2 => 0x3u,   // Stereo
+                    3 => 0x7u,   // 2.1 / L R C
+                    4 => 0x33u,  // Quad
+                    5 => 0x37u,  // 4.1 / 5.0
+                    6 => 0x3Fu,  // 5.1
+                    7 => 0x13Fu, // 6.1
+                    8 => 0x63Fu, // 7.1
                     _ => 0u
                 };
 
@@ -261,7 +265,7 @@ internal sealed class AudioConfigController
                     try
                     {
                         var cur = Marshal.PtrToStructure<WaveFormatEx>(curPtr);
-                        if (cur.wFormatTag == 0xFFFE && cur.nChannels == channels)
+                        if (cur.wFormatTag == 0xFFFE && cur.cbSize >= 22 && cur.nChannels == channels)
                         {
                             var extCur = Marshal.PtrToStructure<WaveFormatExtensible>(curPtr);
                             channelMask = extCur.dwChannelMask;

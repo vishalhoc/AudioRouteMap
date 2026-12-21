@@ -204,7 +204,7 @@ public partial class TrayMixerWindow : Window
         MasterInCombo.SelectionChanged += async (_, _) =>
         {
             if (_suppressEvents || MasterInCombo.SelectedValue is not string id || string.IsNullOrEmpty(id)) return;
-            var res = await Task.Run(() => _config.SetDefaultEndpoint(id, "All"));
+            var res = await Task.Run(() => _config.SetDefaultEndpoint(id, "Console"));
             SetStatus(res.message, !res.ok);
             _lastFxSig = "";
             await RefreshLiveAsync();
@@ -226,6 +226,7 @@ public partial class TrayMixerWindow : Window
         };
 
         MasterOutSlider.PreviewMouseLeftButtonDown += (_, _) => _isDraggingMasterOut = true;
+        MasterOutSlider.LostMouseCapture += (_, _) => _isDraggingMasterOut = false;
         MasterOutSlider.PreviewMouseLeftButtonUp += async (_, _) =>
         {
             _isDraggingMasterOut = false;
@@ -239,6 +240,7 @@ public partial class TrayMixerWindow : Window
         MasterOutSlider.ValueChanged += (_, _) => MasterOutPct.Text = $"{Math.Round(MasterOutSlider.Value)}%";
 
         MasterInSlider.PreviewMouseLeftButtonDown += (_, _) => _isDraggingMasterIn = true;
+        MasterInSlider.LostMouseCapture += (_, _) => _isDraggingMasterIn = false;
         MasterInSlider.PreviewMouseLeftButtonUp += async (_, _) =>
         {
             _isDraggingMasterIn = false;
@@ -516,7 +518,7 @@ public partial class TrayMixerWindow : Window
                 $"[{ep.FriendlyName}] Mic APO / SysFx: {(apoOn ? "ON" : "OFF (Bypassed)")} — click to toggle",
                 apoOn, amber, () => _ = RunAndRefresh(() => _config.SetSysFxEnabled(ep.Id, !apoOn))));
             target.Children.Add(MakeEffectChip(ICO_VC, "VC",
-                hasVc ? $"[{ep.FriendlyName}] Win11 Voice Clarity: {(apoOn ? "ON" : "OFF")}" : "Voice Clarity not registered on this mic",
+                hasVc ? $"[{ep.FriendlyName}] Win11 Voice Clarity: {(apoOn ? "ON" : "OFF")} (toggles Disable_SysFx — all APOs on this mic)" : "Voice Clarity not registered on this mic",
                 hasVc ? apoOn : null, amber, () => _ = RunAndRefresh(() => _config.SetSysFxEnabled(ep.Id, !apoOn))));
             target.Children.Add(MakeEffectChip(ICO_AGC, "AGC",
                 ep.MicAgcEnabled.HasValue ? $"[{ep.FriendlyName}] HW AGC: {(ep.MicAgcEnabled.Value ? "ON" : "OFF")}" : "HW AGC not exposed by driver",
@@ -577,7 +579,7 @@ public partial class TrayMixerWindow : Window
             _defaultOutMuted = defOut?.Volume?.IsMuted ?? false;
             _defaultInMuted = defIn?.Volume?.IsMuted ?? false;
 
-            string epSig = string.Join("|", activeRender.Select(e => e.Id)) + "||" + string.Join("|", activeCapture.Select(e => e.Id));
+            string epSig = string.Join("|", activeRender.Select(e => $"{e.Id}:{e.FriendlyName}")) + "||" + string.Join("|", activeCapture.Select(e => $"{e.Id}:{e.FriendlyName}"));
             string fxSig = $"{_defaultOutId}:{defOut?.DisableSysFx}:{defOut?.AllowExclusiveMode}:{defOut?.ExclusiveModePriority}|{_defaultInId}:{defIn?.DisableSysFx}:{defIn?.HasVoiceClarityApo}:{defIn?.MicAgcEnabled}:{defIn?.MicLoudnessEnabled}:{defIn?.AllowExclusiveMode}|{snap.SystemConfig?.DuckingPreference}:{snap.SystemConfig?.MonoMixEnabled}";
             bool dropdownOpen = IsAnyDropdownOpen();
 
@@ -694,7 +696,7 @@ public partial class TrayMixerWindow : Window
                     DevInHeaderText.Text = $"INPUT DEVICES ({devIn.Count})";
 
                     string devSig = string.Join(";", devOut.Concat(devIn).Select(e =>
-                        $"{e.Id}:{e.State}:{e.IsDefaultConsole}:{e.IsDefaultCommunications}:{e.DisableSysFx}:{e.AllowExclusiveMode}:{e.ExclusiveModePriority}:{e.MicAgcEnabled}:{e.MicLoudnessEnabled}:{e.DeviceFormat?.SampleRate}:{e.DeviceFormat?.BitsPerSample}:{e.DeviceFormat?.Channels}:{e.SupportedFormats.Count}"));
+                        $"{e.Id}:{e.FriendlyName}:{e.State}:{e.IsDefaultConsole}:{e.IsDefaultCommunications}:{e.DisableSysFx}:{e.AllowExclusiveMode}:{e.ExclusiveModePriority}:{e.MicAgcEnabled}:{e.MicLoudnessEnabled}:{e.DeviceFormat?.SampleRate}:{e.DeviceFormat?.BitsPerSample}:{e.DeviceFormat?.Channels}:{e.SupportedFormats.Count}"));
 
                     if (!dropdownOpen && devSig != _lastDevSig)
                     {
@@ -904,6 +906,7 @@ public partial class TrayMixerWindow : Window
                 Margin = new Thickness(0, 0, 0, 6)
             };
             slider.PreviewMouseLeftButtonDown += (_, _) => _draggingPids.Add(s.ProcessId);
+            slider.LostMouseCapture += (_, _) => _draggingPids.Remove(s.ProcessId);
             slider.PreviewMouseLeftButtonUp += async (_, _) =>
             {
                 _draggingPids.Remove(s.ProcessId);
@@ -1212,6 +1215,7 @@ public partial class TrayMixerWindow : Window
                 Margin = new Thickness(0, 0, 0, 4)
             };
             slider.PreviewMouseLeftButtonDown += (_, _) => _draggingEpIds.Add(ep.Id);
+            slider.LostMouseCapture += (_, _) => _draggingEpIds.Remove(ep.Id);
             slider.PreviewMouseLeftButtonUp += async (_, _) =>
             {
                 _draggingEpIds.Remove(ep.Id);

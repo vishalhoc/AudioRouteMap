@@ -26,6 +26,12 @@ internal sealed unsafe class VstAudioEngine : IDisposable
     [DllImport("avrt.dll")]
     private static extern bool AvRevertMmThreadCharacteristics(IntPtr avrtHandle);
 
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uPeriod);
+
     private readonly ConcurrentDictionary<string, PluginPipeline> _pipelines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PluginRuntimeState> _lastStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _ctlLock = new();
@@ -288,13 +294,16 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
     private static string GetEndpointFriendlyName(string epId)
     {
+        IMMDeviceEnumerator? enumerator = null;
+        IMMDevice? dev = null;
+        IPropertyStore? store = null;
         try
         {
-            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            int hr = enumerator.GetDevice(epId, out var dev);
+            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            int hr = enumerator.GetDevice(epId, out dev);
             if (hr == 0 && dev != null)
             {
-                hr = dev.OpenPropertyStore(0 /* STGM_READ */, out var store);
+                hr = dev.OpenPropertyStore(0 /* STGM_READ */, out store);
                 if (hr == 0 && store != null)
                 {
                     var pkey = new PropertyKey(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14); // PKEY_Device_FriendlyName
@@ -313,6 +322,12 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             }
         }
         catch { }
+        finally
+        {
+            if (store != null) Marshal.ReleaseComObject(store);
+            if (dev != null) Marshal.ReleaseComObject(dev);
+            if (enumerator != null) Marshal.ReleaseComObject(enumerator);
+        }
         return epId.Length > 24 ? epId[..24] + "..." : epId;
     }
 
@@ -366,8 +381,11 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private int _writePos;
         private int _readPos;
 
-        // Built-in DSP state
+        // Built-in DSP state & cached EQ coefficients (recomputed only when sample rate changes)
         private float _envFollower;
+        private int _eqCachedSr;
+        private double _lb0, _lb1, _lb2, _la1, _la2;
+        private double _hb0, _hb1, _hb2, _ha1, _ha2;
         private double _eqLowX1, _eqLowX2, _eqLowY1, _eqLowY2;
         private double _eqLowRx1, _eqLowRx2, _eqLowRy1, _eqLowRy2;
         private double _eqHighX1, _eqHighX2, _eqHighY1, _eqHighY2;
@@ -417,7 +435,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             }
 
             // Probe and initialize WASAPI capture & render synchronously on an MTA worker thread
-            var initDone = new ManualResetEventSlim(false);
+            using var initDone = new ManualResetEventSlim(false);
             string initErr = "";
 
             _thread = new Thread(() => RunAudioLoop(initDone, err => initErr = err))
@@ -433,7 +451,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             if (!string.IsNullOrEmpty(initErr) || !_isRunning)
             {
                 _stopEvent.Set();
-                _thread?.Join(1500);
+                _thread?.Join(2000);
                 return (false, string.IsNullOrEmpty(initErr) ? "Timed out initializing WASAPI streams." : initErr);
             }
 
@@ -486,6 +504,10 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private void RunAudioLoop(ManualResetEventSlim initDone, Action<string> onInitError)
         {
             IntPtr avrtHandle = IntPtr.Zero;
+            bool timerBoosted = false;
+            IMMDeviceEnumerator? enumerator = null;
+            IMMDevice? inDev = null;
+            IMMDevice? outDev = null;
             IAudioClient? capClient = null;
             IAudioClient? renClient = null;
             IAudioCaptureClient? capture = null;
@@ -495,13 +517,14 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
             try
             {
+                timerBoosted = timeBeginPeriod(1) == 0;
                 uint mmcssIdx = 0;
                 avrtHandle = AvSetMmThreadCharacteristicsW("Pro Audio", out mmcssIdx);
 
-                var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-                if (enumerator.GetDevice(_inEpId, out var inDev) != 0 || inDev == null)
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                if (enumerator.GetDevice(_inEpId, out inDev) != 0 || inDev == null)
                     throw new InvalidOperationException($"Input endpoint not found: {_inName}");
-                if (enumerator.GetDevice(_outEpId, out var outDev) != 0 || outDev == null)
+                if (enumerator.GetDevice(_outEpId, out outDev) != 0 || outDev == null)
                     throw new InvalidOperationException($"Output endpoint not found: {_outName}");
 
                 var iidAudioClient = typeof(IAudioClient).GUID;
@@ -714,7 +737,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                             try
                             {
                                 float* dst = (float*)outPtr;
-                                float wet = bypassed ? 0f : _wetDry;
+                                float wet = (bypassed || _processorType == "StereoWidth") ? (bypassed ? 0f : 1f) : _wetDry;
                                 float dry = 1f - wet;
                                 float gain = bypassed ? 1f : _gainLin;
 
@@ -783,9 +806,17 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
                 try { capClient?.Stop(); } catch { }
                 try { renClient?.Stop(); } catch { }
+                if (capture != null) try { Marshal.ReleaseComObject(capture); } catch { }
+                if (render != null) try { Marshal.ReleaseComObject(render); } catch { }
+                if (capClient != null) try { Marshal.ReleaseComObject(capClient); } catch { }
+                if (renClient != null) try { Marshal.ReleaseComObject(renClient); } catch { }
+                if (inDev != null) try { Marshal.ReleaseComObject(inDev); } catch { }
+                if (outDev != null) try { Marshal.ReleaseComObject(outDev); } catch { }
+                if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
                 if (capNativeFmtPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(capNativeFmtPtr);
                 if (renMixFmtPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(renMixFmtPtr);
                 if (avrtHandle != IntPtr.Zero) AvRevertMmThreadCharacteristics(avrtHandle);
+                if (timerBoosted) timeEndPeriod(1);
             }
         }
 
@@ -895,10 +926,16 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
                 case "EQ":
                     {
-                        // Smooth low-shelf (+3 dB bass warmth at 120 Hz) + high-shelf presence (6 kHz)
-                        double sr = Math.Max(8000, _sampleRate);
-                        ComputeLowShelf(120.0, 3.0, sr, out double lb0, out double lb1, out double lb2, out double la1, out double la2);
-                        ComputeHighShelf(6000.0, 1.5, sr, out double hb0, out double hb1, out double hb2, out double ha1, out double ha2);
+                        // Cache low-shelf (+3 dB @ 120 Hz) + high-shelf (+1.5 dB @ 6 kHz) coefficients per sample rate
+                        int srInt = Math.Max(8000, _sampleRate);
+                        if (_eqCachedSr != srInt)
+                        {
+                            ComputeLowShelf(120.0, 3.0, srInt, out _lb0, out _lb1, out _lb2, out _la1, out _la2);
+                            ComputeHighShelf(6000.0, 1.5, srInt, out _hb0, out _hb1, out _hb2, out _ha1, out _ha2);
+                            _eqCachedSr = srInt;
+                        }
+                        double lb0 = _lb0, lb1 = _lb1, lb2 = _lb2, la1 = _la1, la2 = _la2;
+                        double hb0 = _hb0, hb1 = _hb1, hb2 = _hb2, ha1 = _ha1, ha2 = _ha2;
                         for (int i = 0; i < frames; i++)
                         {
                             double xl = inL[i], xr = inR[i];
@@ -1022,24 +1059,31 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             if (_isDisposed) return;
             _isDisposed = true;
             _stopEvent.Set();
+            _vstHost?.StopProcessing();
 
-            // Persist plugin state before tearing down
+            // Wait for audio thread to exit cleanly BEFORE saving state or disposing native VST2 host!
+            bool joined = _thread == null || _thread.Join(2500);
+
             if (_vstHost != null)
             {
                 try
                 {
                     _vstHost.CloseEditorFromAnyThread();
-                    string? state = _vstHost.GetStateBase64();
-                    SaveChunkState(state);
+                    if (joined)
+                    {
+                        string? state = _vstHost.GetStateBase64();
+                        SaveChunkState(state);
+                    }
                 }
                 catch { }
             }
 
-            _vstHost?.StopProcessing();
-            try { _thread?.Join(2000); } catch { }
-            _vstHost?.Dispose();
-            _vstHost = null;
-            _stopEvent.Dispose();
+            if (joined)
+            {
+                _vstHost?.Dispose();
+                _vstHost = null;
+                _stopEvent.Dispose();
+            }
         }
     }
 }

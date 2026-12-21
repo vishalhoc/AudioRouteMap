@@ -9,8 +9,8 @@ internal sealed class CoreAudioCollector
 {
     private const uint STGM_READ = 0x00000000;
     private const uint CLSCTX_ALL = 0x17;
-    private const int AUDCLNT_E_DEVICE_IN_USE = unchecked((int)0x88890008);
-    private static readonly Guid SpatialSonicGuid = new("E6A29F45-0D38-4E69-AD68-9FA420149328");
+    private const int AUDCLNT_E_DEVICE_IN_USE = WasapiConstants.AUDCLNT_E_DEVICE_IN_USE; // 0x8889000A (NOT 0x88890008!)
+    private static readonly Guid SpatialSonicGuid = new("BAB5F473-B423-477B-85F5-B5A332A04153"); // ISpatialAudioObjectRenderStream
 
     private readonly ApoRegistryCollector _apoCollector;
     private readonly Dictionary<string, (EndpointLatencyInfo latency, List<SupportedAudioFormat> formats, bool? spatial)> _staticClientCache =
@@ -223,6 +223,7 @@ internal sealed class CoreAudioCollector
                             string friendly = id;
                             string ifaceName = "";
                             string enumName = "";
+                            WaveFormatInfo? devFmtQuick = null;
                             if (dev.OpenPropertyStore(STGM_READ, out var props) == 0 && props != null)
                             {
                                 try
@@ -233,6 +234,7 @@ internal sealed class CoreAudioCollector
                                     {
                                         ifaceName = ReadStringProp(props, AudioConstants.PKEY_DeviceInterface_FriendlyName);
                                         enumName = ReadStringProp(props, AudioConstants.PKEY_Device_EnumeratorName);
+                                        devFmtQuick = ReadWaveFormatProp(props, AudioConstants.PKEY_AudioEngine_DeviceFormat);
                                     }
                                 }
                                 finally { Marshal.ReleaseComObject(props); }
@@ -247,6 +249,7 @@ internal sealed class CoreAudioCollector
                                 FriendlyName = friendly,
                                 InterfaceName = ifaceName,
                                 EnumeratorName = enumName,
+                                DeviceFormat = devFmtQuick,
                                 IsDefaultConsole = defaults.TryGetValue((flow, ERole.eConsole), out var dc) && dc == id,
                                 IsDefaultMultimedia = defaults.TryGetValue((flow, ERole.eMultimedia), out var dm) && dm == id,
                                 IsDefaultCommunications = defaults.TryGetValue((flow, ERole.eCommunications), out var dcm) && dcm == id
@@ -374,6 +377,8 @@ internal sealed class CoreAudioCollector
         {
             var mgr = (IAudioSessionManager2)obj;
             if (mgr.GetSessionEnumerator(out var enumerator) != 0 || enumerator == null) return;
+            var persistedOutCache = new Dictionary<uint, string>();
+            var persistedInCache = new Dictionary<uint, string>();
             try
             {
                 enumerator.GetCount(out int count);
@@ -509,6 +514,7 @@ internal sealed class CoreAudioCollector
         {
             bool isBtHfp = IsBluetoothHandsFree(ep);
             InspectPolicyFormatAndPeriods(ep);
+            ep.ApoPipeline.BypassedByDisableSysFx = ep.DisableSysFx;
             InspectEndpointVolume(dev, ep);
             InspectSessions(dev, ep, allSessions);
 
@@ -528,9 +534,10 @@ internal sealed class CoreAudioCollector
     {
         string hw = ep.Topology.HardwareDeviceId ?? "";
         bool isBtOrIntelBt = hw.Contains("BTHENUM", StringComparison.OrdinalIgnoreCase) ||
+                             hw.Contains("BTHHFENUM", StringComparison.OrdinalIgnoreCase) ||
                              hw.Contains("LINKTYPE_03", StringComparison.OrdinalIgnoreCase) ||
                              ep.EnumeratorName.Equals("BTHENUM", StringComparison.OrdinalIgnoreCase) ||
-                             ep.EnumeratorName.Equals("INTELAUDIO", StringComparison.OrdinalIgnoreCase);
+                             ep.EnumeratorName.Equals("BTHHFENUM", StringComparison.OrdinalIgnoreCase);
 
         bool isHfpForm = ep.FormFactor.Equals("Headset", StringComparison.OrdinalIgnoreCase) ||
                          ep.JackSubTypeName.Equals("Headset", StringComparison.OrdinalIgnoreCase) ||
@@ -619,10 +626,10 @@ internal sealed class CoreAudioCollector
                     ep.MixFormat = ParseWaveFormatPtr(pMix);
                     if (ep.MixFormat != null && ep.DeviceFormat != null)
                     {
+                        // Windows shared mixer ALWAYS runs 32-bit float; real SRC happens only when SR or channel count differ.
                         ep.FormatResamplingActive =
                             ep.MixFormat.SampleRate != ep.DeviceFormat.SampleRate ||
-                            ep.MixFormat.Channels != ep.DeviceFormat.Channels ||
-                            ep.MixFormat.BitsPerSample != ep.DeviceFormat.BitsPerSample;
+                            ep.MixFormat.Channels != ep.DeviceFormat.Channels;
                     }
                 }
                 finally { Marshal.FreeCoTaskMem(pMix); }
@@ -725,10 +732,10 @@ internal sealed class CoreAudioCollector
                         ep.MixFormat = ParseWaveFormatPtr(pMix);
                         if (ep.MixFormat != null && ep.DeviceFormat != null)
                         {
+                            // Windows shared mixer ALWAYS runs 32-bit float; real SRC happens only when SR or channel count differ.
                             ep.FormatResamplingActive =
                                 ep.MixFormat.SampleRate != ep.DeviceFormat.SampleRate ||
-                                ep.MixFormat.Channels != ep.DeviceFormat.Channels ||
-                                ep.MixFormat.BitsPerSample != ep.DeviceFormat.BitsPerSample;
+                                ep.MixFormat.Channels != ep.DeviceFormat.Channels;
                         }
                         else
                         {
@@ -989,6 +996,8 @@ internal sealed class CoreAudioCollector
             if (mgr.GetSessionEnumerator(out var enumerator) != 0 || enumerator == null)
                 return;
 
+            var persistedOutCache = new Dictionary<uint, string>();
+            var persistedInCache = new Dictionary<uint, string>();
             try
             {
                 enumerator.GetCount(out int count);
@@ -1001,6 +1010,7 @@ internal sealed class CoreAudioCollector
                     {
                         var ctrl2 = ctrl as IAudioSessionControl2;
                         ctrl.GetState(out var st);
+                        if (st == AudioSessionState.Expired) continue;
                         ctrl.GetDisplayName(out string dispName);
                         uint pid = 0;
                         string sessId = "";
@@ -1085,8 +1095,12 @@ internal sealed class CoreAudioCollector
                             ChannelVolumes = chVols,
                             PeakLevel = peak,
                             HasSessionMeter = hasSessionMeter,
-                            PersistedOutputEndpointId = pid > 0 ? AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eRender) : "",
-                            PersistedInputEndpointId = pid > 0 ? AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eCapture) : "",
+                            PersistedOutputEndpointId = pid > 0
+                                ? (persistedOutCache.TryGetValue(pid, out var po) ? po : (persistedOutCache[pid] = AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eRender)))
+                                : "",
+                            PersistedInputEndpointId = pid > 0
+                                ? (persistedInCache.TryGetValue(pid, out var pi) ? pi : (persistedInCache[pid] = AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eCapture)))
+                                : "",
                             DetectedAudioApis = detectedApis,
                             LoadedAudioModules = loadedMods
                         });
@@ -1478,16 +1492,16 @@ internal sealed class CoreAudioCollector
             {
                 int size = (int)(pv.ptr1.ToInt64() & 0xFFFFFFFF);
                 if (size >= Marshal.SizeOf<WaveFormatEx>())
-                    return ParseWaveFormatPtr(pv.ptr2);
+                    return ParseWaveFormatPtr(pv.ptr2, size);
             }
         }
         finally { pv.Dispose(); }
         return null;
     }
 
-    private static WaveFormatInfo? ParseWaveFormatPtr(IntPtr ptr)
+    private static WaveFormatInfo? ParseWaveFormatPtr(IntPtr ptr, int maxBytes = int.MaxValue)
     {
-        if (ptr == IntPtr.Zero) return null;
+        if (ptr == IntPtr.Zero || maxBytes < Marshal.SizeOf<WaveFormatEx>()) return null;
         var wfx = Marshal.PtrToStructure<WaveFormatEx>(ptr);
         var info = new WaveFormatInfo
         {
@@ -1500,7 +1514,7 @@ internal sealed class CoreAudioCollector
             ValidBitsPerSample = wfx.wBitsPerSample
         };
 
-        if (wfx.wFormatTag == 0xFFFE && wfx.cbSize >= 22) // WAVE_FORMAT_EXTENSIBLE
+        if (wfx.wFormatTag == 0xFFFE && wfx.cbSize >= 22 && maxBytes >= Marshal.SizeOf<WaveFormatExtensible>()) // WAVE_FORMAT_EXTENSIBLE
         {
             var ext = Marshal.PtrToStructure<WaveFormatExtensible>(ptr);
             info.FormatTagName = "WAVE_FORMAT_EXTENSIBLE";

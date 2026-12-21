@@ -130,9 +130,15 @@ internal sealed class LegacyApiCollector
             }
         }
 
-        // 6. DirectSound Render & Capture
+        // 6. DirectSound Render & Capture (+ map Primary Sound Driver / Capture Driver to system default!)
         snapshot.DirectSoundRender = EnumerateDirectSound(isCapture: false, dsGuidToEndpoint);
         snapshot.DirectSoundCapture = EnumerateDirectSound(isCapture: true, dsGuidToEndpoint);
+        string defRen = endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Render" && e.IsDefaultConsole)?.Id ?? "";
+        string defCap = endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Capture" && e.IsDefaultConsole)?.Id ?? "";
+        foreach (var d in snapshot.DirectSoundRender)
+            if (d.MappedEndpointId == "__DEFAULT_RENDER__") d.MappedEndpointId = defRen;
+        foreach (var d in snapshot.DirectSoundCapture)
+            if (d.MappedEndpointId == "__DEFAULT_CAPTURE__") d.MappedEndpointId = defCap;
 
         // 7. ASIO Drivers
         snapshot.AsioDrivers = CollectAsioDrivers(endpoints, kernelDevices);
@@ -195,6 +201,8 @@ internal sealed class LegacyApiCollector
             string mappedEp = "";
             if (!string.IsNullOrEmpty(guidStr) && dsGuidToEndpoint.TryGetValue(guidStr, out var epId))
                 mappedEp = epId;
+            else if (string.IsNullOrEmpty(guidStr) && (desc.Contains("Primary Sound", StringComparison.OrdinalIgnoreCase)))
+                mappedEp = isCapture ? "__DEFAULT_CAPTURE__" : "__DEFAULT_RENDER__";
 
             list.Add(new DirectSoundDeviceInfo
             {

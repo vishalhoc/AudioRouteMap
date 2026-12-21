@@ -63,28 +63,39 @@ internal sealed class VoicemeeterClient : IDisposable
 
     private VoicemeeterClient() { }
 
+    private static readonly string[] VmProcNames = { "voicemeeter8x64", "voicemeeter8", "voicemeeterpro_x64", "voicemeeterpro", "voicemeeter_x64", "voicemeeter" };
+    private int _cachedVmPid;
+
     public (bool ready, int pid, string exePath) EnsureConnected()
     {
         int vmPid = 0;
-        var allProcs = Process.GetProcesses();
-        try
+        if (_cachedVmPid > 0)
         {
-            foreach (var p in allProcs)
+            try
             {
+                using var existing = Process.GetProcessById(_cachedVmPid);
+                if (!existing.HasExited && existing.ProcessName.StartsWith("voicemeeter", StringComparison.OrdinalIgnoreCase))
+                    vmPid = _cachedVmPid;
+            }
+            catch { _cachedVmPid = 0; }
+        }
+        if (vmPid == 0)
+        {
+            foreach (var name in VmProcNames)
+            {
+                var found = Process.GetProcessesByName(name);
                 try
                 {
-                    if (vmPid == 0 && p.ProcessName.StartsWith("voicemeeter", StringComparison.OrdinalIgnoreCase))
-                        vmPid = p.Id;
+                    if (vmPid == 0 && found.Length > 0)
+                        vmPid = found[0].Id;
                 }
-                catch { }
+                finally
+                {
+                    foreach (var p in found) { try { p.Dispose(); } catch { } }
+                }
+                if (vmPid > 0) break;
             }
-        }
-        finally
-        {
-            foreach (var p in allProcs)
-            {
-                try { p.Dispose(); } catch { }
-            }
+            _cachedVmPid = vmPid;
         }
 
         try

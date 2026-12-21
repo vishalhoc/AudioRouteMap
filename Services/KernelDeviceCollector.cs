@@ -210,18 +210,21 @@ internal sealed class KernelDeviceCollector
             info.Bluetooth = ParseBluetoothInfo(instanceId, info.ParentChain);
         }
 
-        // Full Registry Keys for this Kernel Device
-        foreach (string regPath in new[]
+        // Full Registry Keys for present Kernel Devices (skip expensive recursive dumps for phantom/unplugged devices)
+        if (info.IsPresent)
         {
-            $@"SYSTEM\CurrentControlSet\Enum\{instanceId}",
-            $@"SYSTEM\CurrentControlSet\Enum\{instanceId}\Device Parameters",
-            !string.IsNullOrWhiteSpace(driverKeyRel) ? $@"SYSTEM\CurrentControlSet\Control\Class\{driverKeyRel}" : "",
-            !string.IsNullOrWhiteSpace(service) ? $@"SYSTEM\CurrentControlSet\Services\{service}" : ""
-        })
-        {
-            if (string.IsNullOrWhiteSpace(regPath)) continue;
-            var dump = RegistryDumpHelper.ReadHklmKey(regPath);
-            if (dump != null) info.RegistryKeys.Add(dump);
+            foreach (string regPath in new[]
+            {
+                $@"SYSTEM\CurrentControlSet\Enum\{instanceId}",
+                $@"SYSTEM\CurrentControlSet\Enum\{instanceId}\Device Parameters",
+                !string.IsNullOrWhiteSpace(driverKeyRel) ? $@"SYSTEM\CurrentControlSet\Control\Class\{driverKeyRel}" : "",
+                !string.IsNullOrWhiteSpace(service) ? $@"SYSTEM\CurrentControlSet\Services\{service}" : ""
+            })
+            {
+                if (string.IsNullOrWhiteSpace(regPath)) continue;
+                var dump = RegistryDumpHelper.ReadHklmKey(regPath);
+                if (dump != null) info.RegistryKeys.Add(dump);
+            }
         }
 
         return info;
