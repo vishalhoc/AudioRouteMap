@@ -47,7 +47,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         {
             if (_pipelines.TryGetValue(node.Id, out var pipe))
             {
-                result[node.Id] = pipe.GetSnapshot();
+                result[node.Id] = pipe.GetStageSnapshot(node.Id);
             }
             else if (_lastStates.TryGetValue(node.Id, out var last))
             {
@@ -56,7 +56,8 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                     IsRunning = false,
                     Status = last.Status,
                     Error = last.Error,
-                    HasEditor = node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase),
+                    HasEditor = node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase) ||
+                                node.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase),
                     EffectName = last.EffectName,
                     VendorName = last.VendorName,
                     NumInputs = last.NumInputs,
@@ -66,13 +67,14 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             }
             else
             {
-                bool isVst3 = node.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase);
+                bool hasGui = node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase) ||
+                              node.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase);
                 result[node.Id] = new PluginRuntimeState
                 {
                     IsRunning = false,
-                    Status = isVst3 ? "VST3_UNSUPPORTED" : "STOPPED",
-                    Error = isVst3 ? "VST3 hosting requires a separate Steinberg C++ SDK bridge. Load the VST2 (.dll) version for live processing." : "",
-                    HasEditor = node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase)
+                    Status = "STOPPED",
+                    Error = "",
+                    HasEditor = hasGui
                 };
             }
         }
@@ -90,51 +92,122 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             if (node == null)
                 return (false, "Plugin node not found.");
 
-            if (node.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase))
-            {
-                const string msg = "VST3 binaries are discovery-only in v1.5.0. Please add the VST2 (.dll) build (e.g. Bass XXL.dll) for live real-time DSP.";
-                _lastStates[pluginId] = new PluginRuntimeState { Status = "VST3_UNSUPPORTED", Error = msg };
-                return (false, msg);
-            }
-
-            // Stop existing instance for this plugin (or overlapping chain)
+            // Stop existing instance for this plugin (VST2, VST3, and Built-in DSP all run live natively!)
             StopPipelineInternal(pluginId);
 
+            // Resolve full serial plugin chain: ep:In -> [P1 -> P2 -> ... -> Pn] -> ep:Out
+            var (chainOk, chain, rootInputId, finalOutputId, chainErr) = ResolveChain(pluginId);
+            if (!chainOk)
+            {
+                _lastStates[pluginId] = new PluginRuntimeState { Status = "ERROR", Error = chainErr };
+                return (false, chainErr);
+            }
+
+            // Stop any existing pipeline holding any node in this chain
+            foreach (var cn in chain)
+                StopPipelineInternal(cn.Id);
+
             // Resolve endpoints (including Voicemeeter bus hints & helpful diagnostics)
-            var (inOk, inEpId, inName, inIsLoopback, inErr) = ResolveInputEndpoint(node.InputSourceId);
+            var (inOk, inEpId, inName, inIsLoopback, inErr) = ResolveInputEndpoint(rootInputId);
             if (!inOk)
             {
-                _lastStates[pluginId] = new PluginRuntimeState { Status = "ERROR", Error = inErr };
+                foreach (var cn in chain)
+                    _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = inErr };
                 return (false, inErr);
             }
 
-            var (outOk, outEpId, outName, outErr) = ResolveOutputEndpoint(node.OutputTargetId);
+            var (outOk, outEpId, outName, outErr) = ResolveOutputEndpoint(finalOutputId);
             if (!outOk)
             {
-                _lastStates[pluginId] = new PluginRuntimeState { Status = "ERROR", Error = outErr };
+                foreach (var cn in chain)
+                    _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = outErr };
                 return (false, outErr);
             }
 
             if (inIsLoopback && string.Equals(inEpId, outEpId, StringComparison.OrdinalIgnoreCase))
             {
                 const string msg = "Feedback loop blocked: Input and Output cannot be the same Render endpoint when using WASAPI Loopback.";
-                _lastStates[pluginId] = new PluginRuntimeState { Status = "ERROR", Error = msg };
+                foreach (var cn in chain)
+                    _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = msg };
                 return (false, msg);
             }
 
-            var pipe = new PluginPipeline(node, inEpId, inName, inIsLoopback, outEpId, outName);
+            var pipe = new PluginPipeline(chain, inEpId, inName, inIsLoopback, outEpId, outName);
             var (ok, err) = pipe.Start();
             if (!ok)
             {
                 pipe.Dispose();
-                _lastStates[pluginId] = new PluginRuntimeState { Status = "ERROR", Error = err, ResolvedInputName = inName, ResolvedOutputName = outName };
+                foreach (var cn in chain)
+                    _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = err, ResolvedInputName = inName, ResolvedOutputName = outName };
                 return (false, err);
             }
 
-            _pipelines[pluginId] = pipe;
-            _lastStates[pluginId] = pipe.GetSnapshot();
-            return (true, $"LIVE DSP started: {node.Name} ({inName} → {outName})");
+            foreach (var cn in chain)
+            {
+                _pipelines[cn.Id] = pipe;
+                _lastStates[cn.Id] = pipe.GetStageSnapshot(cn.Id);
+            }
+            string chainLabel = string.Join(" → ", chain.Select(c => c.Name));
+            return (true, chain.Count > 1
+                ? $"LIVE serial DSP chain ({chain.Count} plugins): {inName} → {chainLabel} → {outName}"
+                : $"LIVE DSP started: {node.Name} ({inName} → {outName})");
         }
+    }
+
+    private static (bool ok, List<PluginNodeConfig> chain, string rootInput, string finalOutput, string error) ResolveChain(string startId)
+    {
+        var allNodes = SettingsService.Current.PluginNodes;
+        var byId = allNodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        if (!byId.TryGetValue(startId, out var start))
+            return (false, new(), "", "", "Plugin node not found.");
+
+        // Walk backward to the head of the serial chain (with cycle detection)
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { start.Id };
+        var head = start;
+        while (true)
+        {
+            PluginNodeConfig? prev = null;
+            if (head.InputSourceId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
+            {
+                string prevId = head.InputSourceId[7..];
+                byId.TryGetValue(prevId, out prev);
+            }
+            else if (string.IsNullOrWhiteSpace(head.InputSourceId))
+            {
+                prev = allNodes.FirstOrDefault(n =>
+                    string.Equals(n.OutputTargetId, $"plugin:{head.Id}", StringComparison.OrdinalIgnoreCase));
+            }
+            if (prev == null) break;
+            if (!visited.Add(prev.Id))
+                return (false, new(), "", "", $"Feedback cycle detected involving '{prev.Name}'. Break the loop before starting.");
+            head = prev;
+        }
+
+        // Walk forward from head to collect ordered serial stages
+        var chain = new List<PluginNodeConfig> { head };
+        var fwdVisited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { head.Id };
+        var tail = head;
+        while (true)
+        {
+            PluginNodeConfig? next = null;
+            if (tail.OutputTargetId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
+            {
+                string nextId = tail.OutputTargetId[7..];
+                byId.TryGetValue(nextId, out next);
+            }
+            else if (string.IsNullOrWhiteSpace(tail.OutputTargetId))
+            {
+                next = allNodes.FirstOrDefault(n =>
+                    string.Equals(n.InputSourceId, $"plugin:{tail.Id}", StringComparison.OrdinalIgnoreCase));
+            }
+            if (next == null) break;
+            if (!fwdVisited.Add(next.Id))
+                return (false, new(), "", "", $"Feedback cycle detected involving '{next.Name}'. Break the loop before starting.");
+            chain.Add(next);
+            tail = next;
+        }
+
+        return (true, chain, head.InputSourceId, tail.OutputTargetId, "");
     }
 
     public (bool ok, string message) StopPipeline(string pluginId)
@@ -153,19 +226,25 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         if (!_pipelines.TryRemove(pluginId, out var pipe))
             return false;
 
-        var snap = pipe.GetSnapshot();
-        pipe.Dispose();
-        _lastStates[pluginId] = new PluginRuntimeState
+        // Remove all sibling stage keys sharing this serial chain pipeline
+        var memberIds = pipe.NodeIds;
+        foreach (var mid in memberIds)
         {
-            IsRunning = false,
-            Status = "STOPPED",
-            HasEditor = snap.HasEditor,
-            EffectName = snap.EffectName,
-            VendorName = snap.VendorName,
-            NumInputs = snap.NumInputs,
-            NumOutputs = snap.NumOutputs,
-            NumParams = snap.NumParams
-        };
+            _pipelines.TryRemove(mid, out _);
+            var snap = pipe.GetStageSnapshot(mid);
+            _lastStates[mid] = new PluginRuntimeState
+            {
+                IsRunning = false,
+                Status = "STOPPED",
+                HasEditor = snap.HasEditor,
+                EffectName = snap.EffectName,
+                VendorName = snap.VendorName,
+                NumInputs = snap.NumInputs,
+                NumOutputs = snap.NumOutputs,
+                NumParams = snap.NumParams
+            };
+        }
+        pipe.Dispose();
         return true;
     }
 
@@ -183,10 +262,10 @@ internal sealed unsafe class VstAudioEngine : IDisposable
     public (bool ok, string message) StartAll()
     {
         var nodes = SettingsService.Current.PluginNodes
-            .Where(n => n.Enabled && !n.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase))
+            .Where(n => n.Enabled)
             .ToList();
         if (nodes.Count == 0)
-            return (false, "No startable VST2 or Built-in DSP plugin nodes configured.");
+            return (false, "No startable VST2, VST3, or Built-in DSP plugin nodes configured.");
 
         int started = 0;
         var errors = new List<string>();
@@ -209,20 +288,20 @@ internal sealed unsafe class VstAudioEngine : IDisposable
     {
         if (_pipelines.TryGetValue(updated.Id, out var pipe))
         {
-            pipe.UpdateLiveParams(updated);
+            pipe.UpdateStageParams(updated);
         }
     }
 
     public (bool ok, string message) OpenPluginEditor(string pluginId)
     {
-        // Auto-start pipeline if not already running? Only if validly wired, otherwise open standalone preview host?
-        // Better: start pipeline if stopped so tweaks in GUI are heard immediately!
+        // Auto-start pipeline if not already running so tweaks in GUI are heard immediately!
         if (!_pipelines.TryGetValue(pluginId, out var pipe))
         {
             var node = SettingsService.Current.PluginNodes.FirstOrDefault(n => n.Id == pluginId);
             if (node == null) return (false, "Plugin node not found.");
-            if (!node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase))
-                return (false, "Native GUI editor is only available for VST2 (.dll) plugins.");
+            if (!node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase) &&
+                !node.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase))
+                return (false, "Native GUI editor is only available for VST2 (.dll) and VST3 (.vst3) plugins.");
 
             var startRes = StartPipeline(pluginId);
             if (!startRes.ok)
@@ -232,7 +311,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                 return (false, "Engine failed to initialize.");
         }
 
-        return pipe.OpenEditor();
+        return pipe.OpenStageEditor(pluginId);
     }
 
     private static (bool ok, string epId, string name, bool isLoopback, string error) ResolveInputEndpoint(string rawId)
@@ -256,7 +335,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         }
 
         if (rawId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
-            return (false, "", "", false, "Serial plugin-to-plugin chaining from another plugin input requires wiring this node's Input directly to a Windows endpoint in v1.5.0.");
+            return (false, "", "", false, "Chain head must connect to a Windows Render (loopback) or Capture endpoint (ep:...).");
 
         return (false, "", "", false, $"Unsupported Input source '{rawId}'. Connect a Windows Render or Capture endpoint (ep:...).");
     }
@@ -287,7 +366,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         }
 
         if (rawId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
-            return (false, "", "", "Route the final plugin node's Output directly to a Windows Render endpoint (e.g. CABLE Input or Voicemeeter In 1).");
+            return (false, "", "", "Chain tail must connect to a Windows Render endpoint (e.g. CABLE Input or Voicemeeter In 1).");
 
         return (false, "", "", $"Unsupported Output target '{rawId}'. Connect a Windows Render endpoint (ep:...).");
     }
@@ -337,33 +416,99 @@ internal sealed unsafe class VstAudioEngine : IDisposable
     }
 
     // -------------------------------------------------------------------------
-    // Per-plugin isolated real-time WASAPI + DSP pipeline
+    // Per-chain isolated real-time WASAPI + serial multi-plugin DSP pipeline
     // -------------------------------------------------------------------------
+    private sealed class DspStage : IDisposable
+    {
+        public string NodeId;
+        public string NodeName;
+        public string Kind;
+        public string PluginPath;
+        public string ProcessorType;
+        public string InitialChunk;
+
+        public volatile bool Bypassed;
+        public float GainLin = 1f;
+        public float WetDry = 1f;
+        public float ThresholdDb = -12f;
+        public float Ratio = 4f;
+
+        public float InPeak;
+        public float OutPeak;
+        public double SmoothedIn;
+        public double SmoothedOut;
+
+        public Vst2Host? Vst2;
+        public Vst3Host? Vst3;
+
+        public float EnvFollower;
+        public int EqCachedSr;
+        public double Lb0, Lb1, Lb2, La1, La2;
+        public double Hb0, Hb1, Hb2, Ha1, Ha2;
+        public double EqLowX1, EqLowX2, EqLowY1, EqLowY2;
+        public double EqLowRx1, EqLowRx2, EqLowRy1, EqLowRy2;
+        public double EqHighX1, EqHighX2, EqHighY1, EqHighY2;
+        public double EqHighRx1, EqHighRx2, EqHighRy1, EqHighRy2;
+
+        public DspStage(PluginNodeConfig cfg)
+        {
+            NodeId = cfg.Id;
+            NodeName = cfg.Name;
+            Kind = cfg.Kind;
+            PluginPath = cfg.PluginPath;
+            ProcessorType = cfg.ProcessorType;
+            InitialChunk = cfg.ChunkBase64;
+            UpdateParams(cfg);
+        }
+
+        public void UpdateParams(PluginNodeConfig cfg)
+        {
+            Bypassed = cfg.Bypassed || !cfg.Enabled;
+            GainLin = MathF.Pow(10f, Math.Clamp(cfg.GainDb, -60f, 24f) / 20f);
+            WetDry = Math.Clamp(cfg.WetDry, 0f, 1f);
+            ThresholdDb = Math.Clamp(cfg.ThresholdDb, -60f, 0f);
+            Ratio = Math.Clamp(cfg.Ratio, 1f, 20f);
+        }
+
+        public void SaveChunk()
+        {
+            if (Vst2 == null) return;
+            try
+            {
+                string? state = Vst2.GetStateBase64();
+                if (!string.IsNullOrEmpty(state))
+                {
+                    SettingsService.Update(s =>
+                    {
+                        var n = s.PluginNodes.FirstOrDefault(x => x.Id == NodeId);
+                        if (n != null) n.ChunkBase64 = state;
+                    });
+                }
+            }
+            catch { }
+        }
+
+        public void Dispose()
+        {
+            Vst2?.Dispose();
+            Vst2 = null;
+            Vst3?.Dispose();
+            Vst3 = null;
+        }
+    }
+
     private sealed class PluginPipeline : IDisposable
     {
-        private readonly string _nodeId;
-        private readonly string _nodeName;
-        private readonly string _kind;
-        private readonly string _pluginPath;
-        private readonly string _processorType;
-        private readonly string _initialChunk;
+        private readonly DspStage[] _stages;
+        private readonly string _chainName;
         private readonly string _inEpId;
         private readonly string _inName;
         private readonly bool _inIsLoopback;
         private readonly string _outEpId;
         private readonly string _outName;
 
-        // Live mutable DSP params (atomically read on audio thread)
-        private volatile bool _bypassed;
-        private float _gainLin = 1f;
-        private float _wetDry = 1f;
-        private float _thresholdDb = -12f;
-        private float _ratio = 4f;
-
         // Telemetry (atomically written on audio thread)
         private volatile bool _isRunning;
-        private float _inPeak;
-        private float _outPeak;
         private int _sampleRate = DefaultSampleRate;
         private int _bufferFrames = DefaultBlockFrames;
         private double _latencyMs;
@@ -373,7 +518,6 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
         private Thread? _thread;
         private readonly ManualResetEventSlim _stopEvent = new(false);
-        private Vst2Host? _vstHost;
         private volatile bool _isDisposed;
 
         // Lock-free SPSC ring buffer (stereo planar float32)
@@ -382,7 +526,9 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private int _writePos;
         private int _readPos;
 
-        // Built-in DSP state & cached EQ coefficients (recomputed only when sample rate changes)
+        public IReadOnlyList<string> NodeIds => _stages.Select(s => s.NodeId).ToList();
+        public bool IsRunning => _isRunning;
+
         private static int ProbeEndpointMixSampleRate(string epId)
         {
             IMMDeviceEnumerator? en = null;
@@ -410,61 +556,53 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             return 0;
         }
 
-        private float _envFollower;
-        private int _eqCachedSr;
-        private double _lb0, _lb1, _lb2, _la1, _la2;
-        private double _hb0, _hb1, _hb2, _ha1, _ha2;
-        private double _eqLowX1, _eqLowX2, _eqLowY1, _eqLowY2;
-        private double _eqLowRx1, _eqLowRx2, _eqLowRy1, _eqLowRy2;
-        private double _eqHighX1, _eqHighX2, _eqHighY1, _eqHighY2;
-        private double _eqHighRx1, _eqHighRx2, _eqHighRy1, _eqHighRy2;
-
-        public bool IsRunning => _isRunning;
-
-        public PluginPipeline(PluginNodeConfig cfg, string inEpId, string inName, bool inIsLoopback, string outEpId, string outName)
+        public PluginPipeline(List<PluginNodeConfig> chain, string inEpId, string inName, bool inIsLoopback, string outEpId, string outName)
         {
-            _nodeId = cfg.Id;
-            _nodeName = cfg.Name;
-            _kind = cfg.Kind;
-            _pluginPath = cfg.PluginPath;
-            _processorType = cfg.ProcessorType;
-            _initialChunk = cfg.ChunkBase64;
+            _stages = chain.Select(c => new DspStage(c)).ToArray();
+            _chainName = string.Join(" → ", _stages.Select(s => s.NodeName));
             _inEpId = inEpId;
             _inName = inName;
             _inIsLoopback = inIsLoopback;
             _outEpId = outEpId;
             _outName = outName;
-            UpdateLiveParams(cfg);
         }
 
-        public void UpdateLiveParams(PluginNodeConfig cfg)
+        public void UpdateStageParams(PluginNodeConfig cfg)
         {
-            _bypassed = cfg.Bypassed || !cfg.Enabled;
-            _gainLin = MathF.Pow(10f, Math.Clamp(cfg.GainDb, -60f, 24f) / 20f);
-            _wetDry = Math.Clamp(cfg.WetDry, 0f, 1f);
-            _thresholdDb = Math.Clamp(cfg.ThresholdDb, -60f, 0f);
-            _ratio = Math.Clamp(cfg.Ratio, 1f, 20f);
+            var st = _stages.FirstOrDefault(s => string.Equals(s.NodeId, cfg.Id, StringComparison.OrdinalIgnoreCase));
+            st?.UpdateParams(cfg);
         }
 
         public (bool ok, string error) Start()
         {
-            // Pre-probe output endpoint sample rate BEFORE loading VST2 DLL to eliminate double-loading!
+            // Pre-probe output endpoint sample rate BEFORE loading VST2/VST3 DLLs to eliminate double-loading!
             int probedSr = ProbeEndpointMixSampleRate(_outEpId);
             if (probedSr >= 44100 && probedSr <= 192000)
                 _sampleRate = probedSr;
 
-            // Load VST2 plugin synchronously first so immediate load errors are returned cleanly to UI
-            if (_kind.Equals("VST2", StringComparison.OrdinalIgnoreCase))
+            // Load every VST2 / VST3 stage in serial order synchronously first
+            foreach (var st in _stages)
             {
-                _vstHost = new Vst2Host(_pluginPath);
-                if (!_vstHost.Load(_sampleRate, DefaultBlockFrames, out string loadErr))
+                if (st.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase))
                 {
-                    _vstHost.Dispose();
-                    _vstHost = null;
-                    return (false, loadErr);
+                    st.Vst2 = new Vst2Host(st.PluginPath);
+                    if (!st.Vst2.Load(_sampleRate, DefaultBlockFrames, out string loadErr))
+                    {
+                        DisposeStages();
+                        return (false, $"{st.NodeName}: {loadErr}");
+                    }
+                    if (!string.IsNullOrWhiteSpace(st.InitialChunk))
+                        st.Vst2.SetStateBase64(st.InitialChunk);
                 }
-                if (!string.IsNullOrWhiteSpace(_initialChunk))
-                    _vstHost.SetStateBase64(_initialChunk);
+                else if (st.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase))
+                {
+                    st.Vst3 = new Vst3Host(st.PluginPath);
+                    if (!st.Vst3.Load(_sampleRate, DefaultBlockFrames, out string loadErr))
+                    {
+                        DisposeStages();
+                        return (false, $"{st.NodeName}: {loadErr}");
+                    }
+                }
             }
 
             // Probe and initialize WASAPI capture & render synchronously on an MTA worker thread
@@ -473,7 +611,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
             _thread = new Thread(() => RunAudioLoop(initDone, err => initErr = err))
             {
-                Name = $"AudioRouteMap DSP [{_nodeName}]",
+                Name = $"AudioRouteMap DSP [{_chainName}]",
                 IsBackground = true,
                 Priority = ThreadPriority.Highest
             };
@@ -491,45 +629,56 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             return (true, "");
         }
 
-        public (bool ok, string message) OpenEditor()
+        private void DisposeStages()
         {
-            if (_vstHost == null)
-                return (false, "No VST2 plugin host loaded.");
-            return _vstHost.OpenEditor(_nodeName, SaveChunkState);
+            foreach (var st in _stages)
+                st.Dispose();
         }
 
-        private void SaveChunkState(string? state)
+        public (bool ok, string message) OpenStageEditor(string nodeId)
         {
-            if (string.IsNullOrEmpty(state)) return;
-            SettingsService.Update(s =>
+            var st = _stages.FirstOrDefault(s => string.Equals(s.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
+            if (st == null) return (false, "Plugin stage not found in running chain.");
+            if (st.Vst2 != null)
             {
-                var n = s.PluginNodes.FirstOrDefault(x => x.Id == _nodeId);
-                if (n != null) n.ChunkBase64 = state;
-            });
+                return st.Vst2.OpenEditor(st.NodeName, state =>
+                {
+                    if (string.IsNullOrEmpty(state)) return;
+                    SettingsService.Update(s =>
+                    {
+                        var n = s.PluginNodes.FirstOrDefault(x => x.Id == st.NodeId);
+                        if (n != null) n.ChunkBase64 = state;
+                    });
+                });
+            }
+            if (st.Vst3 != null)
+                return st.Vst3.OpenEditor(st.NodeName);
+            return (false, "No VST2/VST3 plugin host loaded for this stage.");
         }
 
-        public PluginRuntimeState GetSnapshot()
+        public PluginRuntimeState GetStageSnapshot(string nodeId)
         {
+            var st = _stages.FirstOrDefault(s => string.Equals(s.NodeId, nodeId, StringComparison.OrdinalIgnoreCase)) ?? _stages[0];
             return new PluginRuntimeState
             {
                 IsRunning = _isRunning,
                 Status = !_isRunning
                     ? (string.IsNullOrEmpty(_lastError) ? "STOPPED" : "ERROR")
-                    : (_bypassed ? "BYPASSED" : "RUNNING"),
+                    : (st.Bypassed ? "BYPASSED" : "RUNNING"),
                 Error = _lastError,
-                InputPeak = Volatile.Read(ref _inPeak),
-                OutputPeak = Volatile.Read(ref _outPeak),
+                InputPeak = Volatile.Read(ref st.InPeak),
+                OutputPeak = Volatile.Read(ref st.OutPeak),
                 SampleRate = _sampleRate,
                 BufferFrames = _bufferFrames,
                 LatencyMs = Math.Round(_latencyMs, 1),
                 CpuPct = Math.Round(_cpuPct, 2),
                 Xruns = Volatile.Read(ref _xruns),
-                HasEditor = _vstHost?.HasEditor ?? false,
-                NumInputs = _vstHost?.NumInputs ?? 2,
-                NumOutputs = _vstHost?.NumOutputs ?? 2,
-                NumParams = _vstHost?.NumParams ?? 0,
-                EffectName = _vstHost?.EffectName ?? _processorType,
-                VendorName = _vstHost?.VendorName ?? "AudioRouteMap DSP",
+                HasEditor = (st.Vst2?.HasEditor ?? false) || (st.Vst3?.HasEditor ?? false),
+                NumInputs = st.Vst2?.NumInputs ?? st.Vst3?.NumInputs ?? 2,
+                NumOutputs = st.Vst2?.NumOutputs ?? st.Vst3?.NumOutputs ?? 2,
+                NumParams = st.Vst2?.NumParams ?? 0,
+                EffectName = st.Vst2?.EffectName ?? st.Vst3?.EffectName ?? st.ProcessorType,
+                VendorName = st.Vst2?.VendorName ?? st.Vst3?.VendorName ?? "AudioRouteMap DSP",
                 ResolvedInputName = _inName,
                 ResolvedOutputName = _outName
             };
@@ -579,15 +728,18 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                 }
                 _sampleRate = targetSr;
 
-                // Re-prepare VST2 if output sample rate differed from default 48000 Hz
-                if (_vstHost != null && _vstHost.SampleRate != targetSr)
+                // Re-prepare any VST2 stages if output sample rate differed from pre-probed rate
+                foreach (var st in _stages)
                 {
-                    _vstHost.Dispose();
-                    _vstHost = new Vst2Host(_pluginPath);
-                    if (!_vstHost.Load(targetSr, DefaultBlockFrames, out string reloadErr))
-                        throw new InvalidOperationException(reloadErr);
-                    if (!string.IsNullOrWhiteSpace(_initialChunk))
-                        _vstHost.SetStateBase64(_initialChunk);
+                    if (st.Vst2 != null && st.Vst2.SampleRate != targetSr)
+                    {
+                        st.Vst2.Dispose();
+                        st.Vst2 = new Vst2Host(st.PluginPath);
+                        if (!st.Vst2.Load(targetSr, DefaultBlockFrames, out string reloadErr))
+                            throw new InvalidOperationException($"{st.NodeName}: {reloadErr}");
+                        if (!string.IsNullOrWhiteSpace(st.InitialChunk))
+                            st.Vst2.SetStateBase64(st.InitialChunk);
+                    }
                 }
 
                 // Allocate stereo float32 WAVEFORMATEX (18 bytes)
@@ -641,7 +793,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
                 renClient.GetBufferSize(out uint renBufFrames);
                 _bufferFrames = (int)renBufFrames;
-                double extraVstMs = _vstHost != null ? (_vstHost.InitialDelaySamples * 1000.0 / targetSr) : 0.0;
+                double extraVstMs = _stages.Sum(s => s.Vst2 != null ? (s.Vst2.InitialDelaySamples * 1000.0 / targetSr) : 0.0);
                 _latencyMs = (renBufFrames * 1000.0 / targetSr) + extraVstMs;
 
                 // Pre-allocated DSP scratch arrays (ZERO allocations inside loop!)
@@ -660,7 +812,6 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
                 var cpuSw = new Stopwatch();
                 double smoothedInPeak = 0;
-                double smoothedOutPeak = 0;
                 double cpuWindowMs = 0;
                 long windowFrames = 0;
 
@@ -714,33 +865,46 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                         }
                     }
 
-                    // Keep ring buffer from drifting into huge latency (> ~2560 frames)
+                    // Adaptive clock-drift resampling (smoothly nudges read ratio ±0.15% instead of abrupt drops!)
                     int available = _writePos - _readPos;
+                    int targetFill = Math.Max((int)renBufFrames, 1024);
                     int maxQueued = Math.Max((int)renBufFrames * 2, 2048);
                     if (available > maxQueued)
                     {
-                        _readPos = _writePos - (int)renBufFrames;
+                        _readPos = _writePos - targetFill;
                         Interlocked.Increment(ref _xruns);
                     }
+                    double driftRatio = 1.0 + Math.Clamp((available - targetFill) / (double)(targetFill * 4.0), -0.0015, 0.0015);
 
-                    // 2. Render frames through VST2 / Built-in DSP
+                    // 2. Render frames through VST2 / VST3 / Built-in DSP
                     if (renClient.GetCurrentPadding(out uint padding) == 0)
                     {
                         int needed = (int)renBufFrames - (int)padding;
+                        double fracPos = 0.0;
                         while (needed > 0)
                         {
                             int chunk = Math.Min(needed, DefaultBlockFrames);
                             available = _writePos - _readPos;
 
-                            // Pull input chunk (zero-pad gracefully if underrun during silence)
+                            // Pull input chunk with fractional linear interpolation for clock-drift matching
                             for (int i = 0; i < chunk; i++)
                             {
-                                if (i < available)
+                                int baseIdx = (int)fracPos;
+                                if (baseIdx + 1 < available)
                                 {
-                                    int rp = _readPos & RingMask;
-                                    inL[i] = _ringL[rp];
-                                    inR[i] = _ringR[rp];
-                                    _readPos++;
+                                    float t = (float)(fracPos - baseIdx);
+                                    int r0 = (_readPos + baseIdx) & RingMask;
+                                    int r1 = (_readPos + baseIdx + 1) & RingMask;
+                                    inL[i] = _ringL[r0] + (_ringL[r1] - _ringL[r0]) * t;
+                                    inR[i] = _ringR[r0] + (_ringR[r1] - _ringR[r0]) * t;
+                                    fracPos += driftRatio;
+                                }
+                                else if (baseIdx < available)
+                                {
+                                    int r0 = (_readPos + baseIdx) & RingMask;
+                                    inL[i] = _ringL[r0];
+                                    inR[i] = _ringR[r0];
+                                    fracPos += 1.0;
                                 }
                                 else
                                 {
@@ -748,54 +912,86 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                                     inR[i] = 0f;
                                 }
                             }
+                            int consumed = Math.Min(available, (int)fracPos);
+                            _readPos += consumed;
+                            fracPos -= consumed;
 
-                            // Process audio chunk
-                            bool bypassed = _bypassed;
-                            if (bypassed)
+                            // Process serial plugin chain: stage[0] -> stage[1] -> ... -> stage[N-1]
+                            for (int si = 0; si < _stages.Length; si++)
                             {
-                                Array.Copy(inL, procL, chunk);
-                                Array.Copy(inR, procR, chunk);
-                            }
-                            else if (_vstHost != null)
-                            {
-                                fixed (float* pInL = inL, pInR = inR, pOutL = procL, pOutR = procR)
+                                var st = _stages[si];
+                                double sInPk = 0;
+                                for (int i = 0; i < chunk; i++)
                                 {
-                                    _vstHost.ProcessStereo(pInL, pInR, pOutL, pOutR, chunk);
+                                    float a = MathF.Max(MathF.Abs(inL[i]), MathF.Abs(inR[i]));
+                                    if (a > sInPk) sInPk = a;
                                 }
-                            }
-                            else
-                            {
-                                ProcessBuiltinDsp(inL, inR, procL, procR, chunk);
-                            }
+                                if (sInPk > st.SmoothedIn) st.SmoothedIn = sInPk;
 
-                            // Mix Wet/Dry + Output Gain + Safety limiter -> WASAPI Render buffer
-                            if (render.GetBuffer((uint)chunk, out IntPtr outPtr) != 0)
-                                break;
-                            try
-                            {
-                                float* dst = (float*)outPtr;
-                                float wet = (bypassed || _processorType == "StereoWidth") ? (bypassed ? 0f : 1f) : _wetDry;
+                                bool bypassed = st.Bypassed;
+                                if (bypassed)
+                                {
+                                    Array.Copy(inL, procL, chunk);
+                                    Array.Copy(inR, procR, chunk);
+                                }
+                                else if (st.Vst2 != null)
+                                {
+                                    fixed (float* pInL = inL, pInR = inR, pOutL = procL, pOutR = procR)
+                                    {
+                                        st.Vst2.ProcessStereo(pInL, pInR, pOutL, pOutR, chunk);
+                                    }
+                                }
+                                else if (st.Vst3 != null)
+                                {
+                                    fixed (float* pInL = inL, pInR = inR, pOutL = procL, pOutR = procR)
+                                    {
+                                        st.Vst3.ProcessStereo(pInL, pInR, pOutL, pOutR, chunk);
+                                    }
+                                }
+                                else
+                                {
+                                    ProcessBuiltinDsp(st, inL, inR, procL, procR, chunk);
+                                }
+
+                                // Per-stage Wet/Dry + Output Gain + NaN guard (feeds straight into next stage!)
+                                float wet = (bypassed || st.ProcessorType == "StereoWidth") ? (bypassed ? 0f : 1f) : st.WetDry;
                                 float dry = 1f - wet;
-                                float gain = bypassed ? 1f : _gainLin;
+                                float gain = bypassed ? 1f : st.GainLin;
+                                bool isFinal = si == _stages.Length - 1;
+                                double sOutPk = 0;
 
                                 for (int i = 0; i < chunk; i++)
                                 {
                                     float ol = (inL[i] * dry + procL[i] * wet) * gain;
                                     float orr = (inR[i] * dry + procR[i] * wet) * gain;
 
-                                    // Gentle NaN/Inf/runaway protection (zero coloration below 0 dBFS)
                                     if (!float.IsFinite(ol)) ol = 0f;
                                     if (!float.IsFinite(orr)) orr = 0f;
-                                    if (ol > 1.0f) ol = MathF.Tanh(ol);
-                                    else if (ol < -1.0f) ol = MathF.Tanh(ol);
-                                    if (orr > 1.0f) orr = MathF.Tanh(orr);
-                                    else if (orr < -1.0f) orr = MathF.Tanh(orr);
+                                    if (isFinal)
+                                    {
+                                        if (ol > 1.0f || ol < -1.0f) ol = MathF.Tanh(ol);
+                                        if (orr > 1.0f || orr < -1.0f) orr = MathF.Tanh(orr);
+                                    }
 
-                                    float abs = MathF.Max(MathF.Abs(ol), MathF.Abs(orr));
-                                    if (abs > smoothedOutPeak) smoothedOutPeak = abs;
+                                    float a = MathF.Max(MathF.Abs(ol), MathF.Abs(orr));
+                                    if (a > sOutPk) sOutPk = a;
 
-                                    dst[i * 2] = ol;
-                                    dst[i * 2 + 1] = orr;
+                                    inL[i] = ol;
+                                    inR[i] = orr;
+                                }
+                                if (sOutPk > st.SmoothedOut) st.SmoothedOut = sOutPk;
+                            }
+
+                            // Write final chain output to WASAPI Render buffer
+                            if (render.GetBuffer((uint)chunk, out IntPtr outPtr) != 0)
+                                break;
+                            try
+                            {
+                                float* dst = (float*)outPtr;
+                                for (int i = 0; i < chunk; i++)
+                                {
+                                    dst[i * 2] = inL[i];
+                                    dst[i * 2 + 1] = inR[i];
                                 }
                             }
                             finally
@@ -816,10 +1012,15 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                     {
                         double realMs = windowFrames * 1000.0 / targetSr;
                         _cpuPct = Math.Clamp((cpuWindowMs / realMs) * 100.0, 0.0, 100.0);
-                        Volatile.Write(ref _inPeak, (float)smoothedInPeak);
-                        Volatile.Write(ref _outPeak, (float)smoothedOutPeak);
+                        for (int si = 0; si < _stages.Length; si++)
+                        {
+                            var st = _stages[si];
+                            Volatile.Write(ref st.InPeak, (float)(si == 0 ? Math.Max(smoothedInPeak, st.SmoothedIn) : st.SmoothedIn));
+                            Volatile.Write(ref st.OutPeak, (float)st.SmoothedOut);
+                            st.SmoothedIn *= 0.65;
+                            st.SmoothedOut *= 0.65;
+                        }
                         smoothedInPeak *= 0.65;
-                        smoothedOutPeak *= 0.65;
                         cpuWindowMs = 0;
                         windowFrames = 0;
                     }
@@ -837,8 +1038,11 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             finally
             {
                 _isRunning = false;
-                Volatile.Write(ref _inPeak, 0f);
-                Volatile.Write(ref _outPeak, 0f);
+                foreach (var st in _stages)
+                {
+                    Volatile.Write(ref st.InPeak, 0f);
+                    Volatile.Write(ref st.OutPeak, 0f);
+                }
                 _cpuPct = 0;
 
                 try { capClient?.Stop(); } catch { }
@@ -891,9 +1095,9 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             return 0f;
         }
 
-        private void ProcessBuiltinDsp(float[] inL, float[] inR, float[] outL, float[] outR, int frames)
+        private void ProcessBuiltinDsp(DspStage st, float[] inL, float[] inR, float[] outL, float[] outR, int frames)
         {
-            switch (_processorType)
+            switch (st.ProcessorType)
             {
                 case "Gain":
                     Array.Copy(inL, outL, frames);
@@ -902,7 +1106,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
                 case "StereoWidth":
                     {
-                        float width = Math.Clamp(1f + ((_wetDry - 0.5f) * 2f), 0f, 2f);
+                        float width = Math.Clamp(1f + ((st.WetDry - 0.5f) * 2f), 0f, 2f);
                         for (int i = 0; i < frames; i++)
                         {
                             float mid = 0.5f * (inL[i] + inR[i]);
@@ -915,13 +1119,13 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
                 case "Gate":
                     {
-                        float thresh = MathF.Pow(10f, _thresholdDb / 20f);
+                        float thresh = MathF.Pow(10f, st.ThresholdDb / 20f);
                         for (int i = 0; i < frames; i++)
                         {
                             float abs = MathF.Max(MathF.Abs(inL[i]), MathF.Abs(inR[i]));
-                            float coef = abs > _envFollower ? 0.08f : 0.002f;
-                            _envFollower += (abs - _envFollower) * coef;
-                            float g = _envFollower >= thresh ? 1f : Math.Clamp(_envFollower / Math.Max(thresh, 1e-6f), 0f, 1f);
+                            float coef = abs > st.EnvFollower ? 0.08f : 0.002f;
+                            st.EnvFollower += (abs - st.EnvFollower) * coef;
+                            float g = st.EnvFollower >= thresh ? 1f : Math.Clamp(st.EnvFollower / Math.Max(thresh, 1e-6f), 0f, 1f);
                             outL[i] = inL[i] * g;
                             outR[i] = inR[i] * g;
                         }
@@ -930,29 +1134,29 @@ internal sealed unsafe class VstAudioEngine : IDisposable
 
                 case "Limiter":
                     {
-                        float ceiling = MathF.Pow(10f, Math.Clamp(_thresholdDb, -24f, 0f) / 20f);
+                        float ceiling = MathF.Pow(10f, Math.Clamp(st.ThresholdDb, -24f, 0f) / 20f);
                         for (int i = 0; i < frames; i++)
                         {
                             float abs = MathF.Max(MathF.Abs(inL[i]), MathF.Abs(inR[i]));
                             float target = abs > ceiling ? (ceiling / abs) : 1f;
-                            float coef = target < _envFollower ? 0.5f : 0.005f;
-                            _envFollower = _envFollower == 0f ? target : _envFollower + (target - _envFollower) * coef;
-                            outL[i] = inL[i] * _envFollower;
-                            outR[i] = inR[i] * _envFollower;
+                            float coef = target < st.EnvFollower ? 0.5f : 0.005f;
+                            st.EnvFollower = st.EnvFollower == 0f ? target : st.EnvFollower + (target - st.EnvFollower) * coef;
+                            outL[i] = inL[i] * st.EnvFollower;
+                            outR[i] = inR[i] * st.EnvFollower;
                         }
                         return;
                     }
 
                 case "Compressor":
                     {
-                        float threshDb = _thresholdDb;
-                        float ratio = Math.Max(1f, _ratio);
+                        float threshDb = st.ThresholdDb;
+                        float ratio = Math.Max(1f, st.Ratio);
                         for (int i = 0; i < frames; i++)
                         {
                             float abs = MathF.Max(MathF.Abs(inL[i]), MathF.Abs(inR[i]));
-                            float coef = abs > _envFollower ? 0.05f : 0.003f;
-                            _envFollower += (abs - _envFollower) * coef;
-                            float envDb = 20f * MathF.Log10(MathF.Max(_envFollower, 1e-6f));
+                            float coef = abs > st.EnvFollower ? 0.05f : 0.003f;
+                            st.EnvFollower += (abs - st.EnvFollower) * coef;
+                            float envDb = 20f * MathF.Log10(MathF.Max(st.EnvFollower, 1e-6f));
                             float grDb = envDb > threshDb ? -(envDb - threshDb) * (1f - 1f / ratio) : 0f;
                             float g = MathF.Pow(10f, grDb / 20f);
                             outL[i] = inL[i] * g;
@@ -965,26 +1169,26 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                     {
                         // Cache low-shelf (+3 dB @ 120 Hz) + high-shelf (+1.5 dB @ 6 kHz) coefficients per sample rate
                         int srInt = Math.Max(8000, _sampleRate);
-                        if (_eqCachedSr != srInt)
+                        if (st.EqCachedSr != srInt)
                         {
-                            ComputeLowShelf(120.0, 3.0, srInt, out _lb0, out _lb1, out _lb2, out _la1, out _la2);
-                            ComputeHighShelf(6000.0, 1.5, srInt, out _hb0, out _hb1, out _hb2, out _ha1, out _ha2);
-                            _eqCachedSr = srInt;
+                            ComputeLowShelf(120.0, 3.0, srInt, out st.Lb0, out st.Lb1, out st.Lb2, out st.La1, out st.La2);
+                            ComputeHighShelf(6000.0, 1.5, srInt, out st.Hb0, out st.Hb1, out st.Hb2, out st.Ha1, out st.Ha2);
+                            st.EqCachedSr = srInt;
                         }
-                        double lb0 = _lb0, lb1 = _lb1, lb2 = _lb2, la1 = _la1, la2 = _la2;
-                        double hb0 = _hb0, hb1 = _hb1, hb2 = _hb2, ha1 = _ha1, ha2 = _ha2;
+                        double lb0 = st.Lb0, lb1 = st.Lb1, lb2 = st.Lb2, la1 = st.La1, la2 = st.La2;
+                        double hb0 = st.Hb0, hb1 = st.Hb1, hb2 = st.Hb2, ha1 = st.Ha1, ha2 = st.Ha2;
                         for (int i = 0; i < frames; i++)
                         {
                             double xl = inL[i], xr = inR[i];
-                            double yl = lb0 * xl + lb1 * _eqLowX1 + lb2 * _eqLowX2 - la1 * _eqLowY1 - la2 * _eqLowY2;
-                            _eqLowX2 = _eqLowX1; _eqLowX1 = xl; _eqLowY2 = _eqLowY1; _eqLowY1 = yl;
-                            double yr = lb0 * xr + lb1 * _eqLowRx1 + lb2 * _eqLowRx2 - la1 * _eqLowRy1 - la2 * _eqLowRy2;
-                            _eqLowRx2 = _eqLowRx1; _eqLowRx1 = xr; _eqLowRy2 = _eqLowRy1; _eqLowRy1 = yr;
+                            double yl = lb0 * xl + lb1 * st.EqLowX1 + lb2 * st.EqLowX2 - la1 * st.EqLowY1 - la2 * st.EqLowY2;
+                            st.EqLowX2 = st.EqLowX1; st.EqLowX1 = xl; st.EqLowY2 = st.EqLowY1; st.EqLowY1 = yl;
+                            double yr = lb0 * xr + lb1 * st.EqLowRx1 + lb2 * st.EqLowRx2 - la1 * st.EqLowRy1 - la2 * st.EqLowRy2;
+                            st.EqLowRx2 = st.EqLowRx1; st.EqLowRx1 = xr; st.EqLowRy2 = st.EqLowRy1; st.EqLowRy1 = yr;
 
-                            double ol = hb0 * yl + hb1 * _eqHighX1 + hb2 * _eqHighX2 - ha1 * _eqHighY1 - ha2 * _eqHighY2;
-                            _eqHighX2 = _eqHighX1; _eqHighX1 = yl; _eqHighY2 = _eqHighY1; _eqHighY1 = ol;
-                            double orr = hb0 * yr + hb1 * _eqHighRx1 + hb2 * _eqHighRx2 - ha1 * _eqHighRy1 - ha2 * _eqHighRy2;
-                            _eqHighRx2 = _eqHighRx1; _eqHighRx1 = yr; _eqHighRy2 = _eqHighRy1; _eqHighRy1 = orr;
+                            double ol = hb0 * yl + hb1 * st.EqHighX1 + hb2 * st.EqHighX2 - ha1 * st.EqHighY1 - ha2 * st.EqHighY2;
+                            st.EqHighX2 = st.EqHighX1; st.EqHighX1 = yl; st.EqHighY2 = st.EqHighY1; st.EqHighY1 = ol;
+                            double orr = hb0 * yr + hb1 * st.EqHighRx1 + hb2 * st.EqHighRx2 - ha1 * st.EqHighRy1 - ha2 * st.EqHighRy2;
+                            st.EqHighRx2 = st.EqHighRx1; st.EqHighRx1 = yr; st.EqHighRy2 = st.EqHighRy1; st.EqHighRy1 = orr;
 
                             outL[i] = (float)ol;
                             outR[i] = (float)orr;
@@ -1096,29 +1300,31 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             if (_isDisposed) return;
             _isDisposed = true;
             _stopEvent.Set();
-            _vstHost?.StopProcessing();
+            foreach (var st in _stages)
+            {
+                st.Vst2?.StopProcessing();
+                st.Vst3?.StopProcessing();
+            }
 
-            // Wait for audio thread to exit cleanly BEFORE saving state or disposing native VST2 host!
+            // Wait for audio thread to exit cleanly BEFORE saving state or disposing native VST2/VST3 hosts!
             bool joined = _thread == null || _thread.Join(2500);
 
-            if (_vstHost != null)
+            foreach (var st in _stages)
             {
-                try
+                if (st.Vst2 != null)
                 {
-                    _vstHost.CloseEditorFromAnyThread();
-                    if (joined)
+                    try
                     {
-                        string? state = _vstHost.GetStateBase64();
-                        SaveChunkState(state);
+                        st.Vst2.CloseEditorFromAnyThread();
+                        if (joined) st.SaveChunk();
                     }
+                    catch { }
                 }
-                catch { }
             }
 
             if (joined)
             {
-                _vstHost?.Dispose();
-                _vstHost = null;
+                DisposeStages();
                 _stopEvent.Dispose();
             }
         }

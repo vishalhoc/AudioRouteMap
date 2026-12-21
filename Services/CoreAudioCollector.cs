@@ -1188,6 +1188,12 @@ internal sealed class CoreAudioCollector
             if (agcNode != null) ep.MicAgcEnabled = agcNode.HardwareAgcEnabled;
             var loudNode = info.Nodes.FirstOrDefault(n => n.HardwareLoudnessEnabled.HasValue);
             if (loudNode != null) ep.MicLoudnessEnabled = loudNode.HardwareLoudnessEnabled;
+            ep.ToneControls = info.Nodes
+                .SelectMany(n => n.ToneControls)
+                .GroupBy(t => t.Band, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(t => t.Band == "Bass" ? 0 : t.Band == "Midrange" ? 1 : 2)
+                .ToList();
         }
         catch { }
         finally { Marshal.ReleaseComObject(obj); }
@@ -1319,6 +1325,50 @@ internal sealed class CoreAudioCollector
                                             node.HardwareLoudnessEnabled = enabled;
                                     }
                                     finally { Marshal.ReleaseComObject(loudObj); }
+                                }
+                            }
+                            else if (ifaceName is "IAudioBass" or "IAudioMidrange" or "IAudioTreble")
+                            {
+                                var tIid = iid;
+                                if (part.Activate(CLSCTX_ALL, ref tIid, out var tObj) == 0 && tObj != null)
+                                {
+                                    try
+                                    {
+                                        uint ch = 0; float minDb = 0, maxDb = 0, step = 0, lvl = 0;
+                                        bool ok = false;
+                                        if (tObj is IAudioBass bass &&
+                                            bass.GetChannelCount(out ch) == 0 && ch > 0 &&
+                                            bass.GetLevelRange(0, out minDb, out maxDb, out step) == 0 &&
+                                            bass.GetLevel(0, out lvl) == 0) ok = true;
+                                        else if (tObj is IAudioMidrange mid &&
+                                            mid.GetChannelCount(out ch) == 0 && ch > 0 &&
+                                            mid.GetLevelRange(0, out minDb, out maxDb, out step) == 0 &&
+                                            mid.GetLevel(0, out lvl) == 0) ok = true;
+                                        else if (tObj is IAudioTreble treb &&
+                                            treb.GetChannelCount(out ch) == 0 && ch > 0 &&
+                                            treb.GetLevelRange(0, out minDb, out maxDb, out step) == 0 &&
+                                            treb.GetLevel(0, out lvl) == 0) ok = true;
+
+                                        if (ok)
+                                        {
+                                            string band = ifaceName switch
+                                            {
+                                                "IAudioBass" => "Bass",
+                                                "IAudioMidrange" => "Midrange",
+                                                _ => "Treble"
+                                            };
+                                            node.ToneControls.Add(new EndpointToneControl
+                                            {
+                                                Band = band,
+                                                LevelDb = (float)Math.Round(lvl, 2),
+                                                MinDb = (float)Math.Round(minDb, 2),
+                                                MaxDb = (float)Math.Round(maxDb, 2),
+                                                StepDb = step > 0 ? (float)Math.Round(step, 2) : 0.5f,
+                                                ChannelCount = ch
+                                            });
+                                        }
+                                    }
+                                    finally { Marshal.ReleaseComObject(tObj); }
                                 }
                             }
                         }

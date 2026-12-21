@@ -181,3 +181,37 @@ internal interface IAudioLoudness
     [PreserveSig]
     int SetEnabled([MarshalAs(UnmanagedType.Bool)] bool bEnable, ref Guid pguidEventContext);
 }
+
+// IPerChannelDbLevel subclasses: exact vtable for hardware Tone controls
+[ComImport, Guid("A2B1A1D9-4DB3-425D-A2B2-BD335CB3E2E5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioBass
+{
+    [PreserveSig] int GetChannelCount(out uint pcChannels);
+    [PreserveSig] int GetLevelRange(uint nChannel, out float pfMinLevelDB, out float pfMaxLevelDB, out float pfStepping);
+    [PreserveSig] int GetLevel(uint nChannel, out float pfLevelDB);
+    [PreserveSig] int SetLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+    [PreserveSig] int SetLevelUniform(float fLevelDB, ref Guid pguidEventContext);
+    [PreserveSig] int SetLevelAllChannels([MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] float[] aLevelsDB, uint cChannels, ref Guid pguidEventContext);
+}
+
+[ComImport, Guid("BB11C46F-EC28-493C-B88A-5DB88062CE98"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioMidrange
+{
+    [PreserveSig] int GetChannelCount(out uint pcChannels);
+    [PreserveSig] int GetLevelRange(uint nChannel, out float pfMinLevelDB, out float pfMaxLevelDB, out float pfStepping);
+    [PreserveSig] int GetLevel(uint nChannel, out float pfLevelDB);
+    [PreserveSig] int SetLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+    [PreserveSig] int SetLevelUniform(float fLevelDB, ref Guid pguidEventContext);
+    [PreserveSig] int SetLevelAllChannels([MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] float[] aLevelsDB, uint cChannels, ref Guid pguidEventContext);
+}
+
+[ComImport, Guid("0A717812-694E-4907-B74B-BAFA5CFDCA7B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioTreble
+{
+    [PreserveSig] int GetChannelCount(out uint pcChannels);
+    [PreserveSig] int GetLevelRange(uint nChannel, out float pfMinLevelDB, out float pfMaxLevelDB, out float pfStepping);
+    [PreserveSig] int GetLevel(uint nChannel, out float pfLevelDB);
+    [PreserveSig] int SetLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+    [PreserveSig] int SetLevelUniform(float fLevelDB, ref Guid pguidEventContext);
+    [PreserveSig] int SetLevelAllChannels([MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] float[] aLevelsDB, uint cChannels, ref Guid pguidEventContext);
+}

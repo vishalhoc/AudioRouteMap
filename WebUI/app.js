@@ -1714,15 +1714,16 @@
           const isRun = !!rt.isRunning;
           const isVst2 = (pn.kind || '').toUpperCase() === 'VST2';
           const isVst3 = (pn.kind || '').toUpperCase() === 'VST3';
+          const isVst = isVst2 || isVst3;
           const stClass = isRun ? 'ok' : (rt.status === 'ERROR' ? 'err' : 'warn');
           const stText = isRun
-            ? `LIVE DSP · ${(rt.sampleRate / 1000).toFixed(1)}kHz · ${rt.latencyMs}ms · ${rt.cpuPct}% CPU`
-            : (rt.status === 'ERROR' ? `ERROR: ${rt.error || 'Engine failed'}` : (isVst3 ? 'VST3 discovery-only — use VST2 (.dll)' : 'Engine stopped (no live audio yet)'));
+            ? `LIVE DSP · ${(rt.sampleRate / 1000).toFixed(1)}kHz · ${rt.latencyMs}ms · ${rt.cpuPct}% CPU${rt.xruns ? ` · ${rt.xruns} xruns` : ''}`
+            : (rt.status === 'ERROR' ? `ERROR: ${rt.error || 'Engine failed'}` : 'Engine stopped (press ▶ Start)');
           controlsHtml = `<div class="node-quick-controls" style="flex-direction:column;align-items:stretch;gap:5px">
             <div class="plugin-rt-banner ${stClass}">${esc(stText)}</div>
             <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
-              ${!isVst3 ? `<button type="button" class="mini-btn ${isRun ? 'danger active' : 'fix-btn'}" data-q-plugin-engine="${esc(pn.id)}" data-run="${isRun ? 1 : 0}" data-tip="${isRun ? 'Stop live audio engine' : 'Start real-time WASAPI DSP engine'}">${isRun ? '■ Stop' : '▶ Start'}</button>` : ''}
-              ${isVst2 ? `<button type="button" class="mini-btn active" data-q-plugin-gui="${esc(pn.id)}" data-tip="Open native VST2 plugin editor window">GUI</button>` : ''}
+              <button type="button" class="mini-btn ${isRun ? 'danger active' : 'fix-btn'}" data-q-plugin-engine="${esc(pn.id)}" data-run="${isRun ? 1 : 0}" data-tip="${isRun ? 'Stop live audio engine' : 'Start real-time WASAPI DSP engine'}">${isRun ? '■ Stop' : '▶ Start'}</button>
+              ${isVst ? `<button type="button" class="mini-btn active" data-q-plugin-gui="${esc(pn.id)}" data-tip="Open native ${esc(pn.kind)} plugin editor window">GUI</button>` : ''}
               <button type="button" class="mini-btn ${isByp ? 'danger active' : ''}" data-q-plugin-bypass="${esc(pn.id)}" data-cur="${isByp ? 1 : 0}">${isByp ? 'Enable' : 'Bypass'}</button>
               <button type="button" class="mini-btn danger" data-q-plugin-del="${esc(pn.id)}" title="Remove plugin node from map">×</button>
             </div>
@@ -3807,10 +3808,10 @@
                 <span class="plugin-fmt-pill ${isRun ? 'live' : (rt.status === 'ERROR' ? 'err' : '')}">${esc(isRun ? 'LIVE' : (pn.kind === 'Builtin' ? 'DSP' : pn.kind))}</span>
                 <div class="plugin-row-meta">
                   <div class="plugin-row-name">${esc(pn.name)}</div>
-                  <div class="plugin-row-sub">${isRun ? `${(rt.sampleRate / 1000).toFixed(1)}kHz · ${rt.latencyMs}ms · ${rt.cpuPct}% CPU` : (rt.status === 'ERROR' ? esc(rt.error || 'Error') : (isVst3 ? 'Discovery-only (use VST2 .dll)' : `${pn.gainDb} dB · Stopped`))}</div>
+                  <div class="plugin-row-sub">${isRun ? `${(rt.sampleRate / 1000).toFixed(1)}kHz · ${rt.latencyMs}ms · ${rt.cpuPct}% CPU` : (rt.status === 'ERROR' ? esc(rt.error || 'Error') : `${pn.gainDb} dB · Stopped`)}</div>
                 </div>
-                ${!isVst3 ? `<button type="button" class="mini-btn ${isRun ? 'danger active' : 'fix-btn'}" data-pl-run="${esc(pn.id)}" data-isrun="${isRun ? 1 : 0}">${isRun ? '■' : '▶'}</button>` : ''}
-                ${isVst2 ? `<button type="button" class="mini-btn active" data-pl-gui="${esc(pn.id)}" title="Open native VST2 GUI">GUI</button>` : ''}
+                <button type="button" class="mini-btn ${isRun ? 'danger active' : 'fix-btn'}" data-pl-run="${esc(pn.id)}" data-isrun="${isRun ? 1 : 0}">${isRun ? '■' : '▶'}</button>
+                ${(isVst2 || isVst3) ? `<button type="button" class="mini-btn active" data-pl-gui="${esc(pn.id)}" title="Open native ${esc(pn.kind)} GUI">GUI</button>` : ''}
                 <button type="button" class="mini-btn" data-pl-edit="${esc(pn.id)}">Wire</button>
                 <button type="button" class="mini-btn danger" data-pl-del="${esc(pn.id)}">×</button>
               </div>`;
@@ -3837,18 +3838,17 @@
           ${(pl.discoveredPlugins || []).length === 0
             ? `<div class="insp-note">No .vst3 or .dll VST plugins found in the configured folders above. You can add any custom VST folder or use the Built-In DSP nodes.</div>`
             : `<div class="plugin-list">${pl.discoveredPlugins.map((v, i) => {
-              const isVst2 = v.format === 'VST2';
               return `
               <div class="plugin-row">
-                <span class="plugin-fmt-pill ${isVst2 ? 'live' : ''}">${esc(isVst2 ? 'VST2 LIVE' : 'VST3 INFO')}</span>
+                <span class="plugin-fmt-pill live">${esc(v.format + ' LIVE')}</span>
                 <div class="plugin-row-meta">
                   <div class="plugin-row-name">${esc(v.name)}</div>
                   <div class="plugin-row-sub">${esc(v.vendor || v.category)}${v.version ? ` · v${esc(v.version)}` : ''} · ${v.sizeKb} KB</div>
                 </div>
-                <button type="button" class="mini-btn fix-btn" data-pl-add-vst="${i}" title="${isVst2 ? 'Add live x64 VST2 node to Routing Map' : 'Add discovery-only VST3 placeholder pin'}">${isVst2 ? '+ Map' : '+ Info Pin'}</button>
+                <button type="button" class="mini-btn fix-btn" data-pl-add-vst="${i}" title="Add live x64 ${esc(v.format)} node to Routing Map">+ Map</button>
               </div>`;
             }).join('')}</div>`}
-          <div class="insp-note"><strong>VST2 (.dll, x64)</strong> &amp; <strong>Built-In DSP</strong> nodes run natively inside AudioRouteMap's real-time WASAPI audio engine (with native plugin GUI windows &amp; saved preset chunks). <strong>VST3</strong> binaries are currently discovery-only (require a separate Steinberg C++ SDK host bridge).</div>
+          <div class="insp-note"><strong>VST2 (.dll, x64)</strong>, <strong>VST3 (.vst3, x64)</strong>, &amp; <strong>Built-In DSP</strong> nodes ALL run natively inside AudioRouteMap's real-time WASAPI audio engine with native plugin GUI windows and smooth clock-drift resampling!</div>
         </div>
       </div>`}`;
     restoreInspectorScroll(inspKey);
@@ -4306,6 +4306,29 @@
             <button class="ctrl-btn" id="epFmtResetBtn" data-tip="Reset format back to the driver's factory OEM default (ResetDeviceFormat).">OEM Reset</button>
           </div>` : ''}
 
+          ${ep.state === 'Active' && ep.dataFlow === 'Render' ? `
+          <div class="ctrl-row">
+            <label data-tip="Change physical speaker channel layout (PKEY_AudioEndpoint_PhysicalSpeakers).">Speaker Layout</label>
+            <select class="ctrl-select" id="epSpkLayoutSel" style="max-width:130px">
+              <option value="3" ${ep.physicalSpeakersMask === 3 ? 'selected' : ''}>Stereo (2.0)</option>
+              <option value="51" ${ep.physicalSpeakersMask === 51 ? 'selected' : ''}>Quad (4.0)</option>
+              <option value="63" ${ep.physicalSpeakersMask === 63 ? 'selected' : ''}>5.1 Surround</option>
+              <option value="1599" ${ep.physicalSpeakersMask === 1599 ? 'selected' : ''}>7.1 Surround</option>
+            </select>
+            <button class="ctrl-btn" id="epSpkLayoutBtn">Set</button>
+          </div>` : ''}
+
+          ${ep.state === 'Active' && (ep.toneControls || []).length ? `
+          <div class="ctrl-row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:4px">
+            <label data-tip="Live hardware KS topology tone controls (IAudioBass / IAudioMidrange / IAudioTreble).">Hardware Tone Controls</label>
+            ${ep.toneControls.map(tc => `
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="min-width:62px;font-size:11px;color:var(--text-muted)">${esc(tc.band)}</span>
+              <input type="range" class="vol-slider" data-tone-band="${esc(tc.band)}" min="${tc.minDb}" max="${tc.maxDb}" step="${tc.stepDb || 0.5}" value="${tc.levelDb}" style="flex:1" />
+              <span data-tone-lbl="${esc(tc.band)}" style="min-width:52px;text-align:right;font-size:11px;font-family:var(--mono)">${Number(tc.levelDb) > 0 ? '+' : ''}${Number(tc.levelDb).toFixed(1)} dB</span>
+            </div>`).join('')}
+          </div>` : ''}
+
           ${ep.state === 'Active' ? `
           <div class="ctrl-row">
             <label data-tip="Engine Period (Engine Rate): how often audiodg.exe wakes up to mix & send a buffer (ms). Lower = lower latency, higher = less CPU. Note: many drivers lock this to 10 ms.">Engine Period (ms)</label>
@@ -4579,6 +4602,21 @@
       });
       document.getElementById('epFmtResetBtn')?.addEventListener('click', () => {
         postCmd('resetEndpointFormat', { endpointId: ep.id });
+      });
+      document.getElementById('epSpkLayoutBtn')?.addEventListener('click', () => {
+        const mask = Number(document.getElementById('epSpkLayoutSel').value);
+        if (Number.isFinite(mask) && mask > 0) postCmd('setSpeakerLayout', { endpointId: ep.id, channelMask: mask });
+      });
+      inspBody.querySelectorAll('[data-tone-band]').forEach(sl => {
+        const band = sl.dataset.toneBand;
+        const lbl = inspBody.querySelector(`[data-tone-lbl="${band}"]`);
+        sl.addEventListener('input', () => {
+          const v = Number(sl.value);
+          if (lbl) lbl.textContent = `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
+        });
+        sl.addEventListener('change', () => {
+          postCmd('setEndpointTone', { endpointId: ep.id, band, levelDb: Number(sl.value) });
+        });
       });
       document.getElementById('epPeriodApplyBtn')?.addEventListener('click', () => {
         const val = Number(document.getElementById('epPeriodInput').value);
@@ -4869,11 +4907,21 @@
                 <label data-tip="Input strip currently mixed into Bus ${esc(bus.busId)}.">${esc(st.name)} (${st.gainDb} dB)</label>
                 <div class="ctrl-btn-row">
                   <button class="ctrl-btn ${st.isMuted ? 'danger active' : ''}" data-vm-param="Strip[${st.index}].Mute" data-vm-val="${st.isMuted ? 0 : 1}" data-tip="Mute or unmute this input strip.">${st.isMuted ? 'Unmute' : 'Mute'}</button>
+                  <button class="ctrl-btn" data-vm-param="Strip[${st.index}].Solo" data-vm-val="1" data-tip="Solo this input strip in Voicemeeter.">Solo</button>
+                  <button class="ctrl-btn" data-vm-param="Strip[${st.index}].Mono" data-vm-val="1" data-tip="Toggle Mono sum on this strip.">Mono</button>
+                  <button class="ctrl-btn" data-vm-param="Strip[${st.index}].Comp" data-vm-val="2" data-tip="Set Compressor to 2.0 on this strip.">Comp 2</button>
+                  <button class="ctrl-btn" data-vm-param="Strip[${st.index}].Gate" data-vm-val="2" data-tip="Set Noise Gate to 2.0 on this strip.">Gate 2</button>
                   <button class="ctrl-btn danger" data-vm-param="Strip[${st.index}].${bus.busId}" data-vm-val="0" data-tip="Disconnect this strip from Bus ${esc(bus.busId)}.">Unroute ${esc(bus.busId)}</button>
                 </div>
               </div>
             `).join('')}
             <div class="ctrl-btn-row" style="border-top:1px solid rgba(35,48,70,0.45);padding-top:6px">
+              <button class="ctrl-btn" data-vm-param="Bus[${bus.index}].EQ.on" data-vm-val="1" data-tip="Enable Bus EQ in Voicemeeter.">Bus EQ ON</button>
+              <button class="ctrl-btn" data-vm-param="Bus[${bus.index}].EQ.on" data-vm-val="0" data-tip="Bypass Bus EQ in Voicemeeter.">Bus EQ OFF</button>
+              <button class="ctrl-btn" data-vm-param="Bus[${bus.index}].Mono" data-vm-val="1" data-tip="Set Bus to Mono.">Mono</button>
+              <button class="ctrl-btn" data-vm-param="Bus[${bus.index}].Mode.normal" data-vm-val="1" data-tip="Bus mode: Normal Stereo.">Normal</button>
+              <button class="ctrl-btn" data-vm-param="Bus[${bus.index}].Mode.Amix" data-vm-val="1" data-tip="Bus mode: Mix Down A.">Mix A</button>
+              <button class="ctrl-btn" data-vm-param="Bus[${bus.index}].Mode.Bmix" data-vm-val="1" data-tip="Bus mode: Mix Down B.">Mix B</button>
               <button class="ctrl-btn" data-vm-param="Command.Restart" data-vm-val="1" data-tip="Restart Voicemeeter's audio engine if a hardware/Bluetooth device stalled.">Restart VM Audio Engine</button>
             </div>
           </div>
@@ -5104,16 +5152,16 @@
       const inPct = Math.min(100, Math.round((rt.inputPeak || 0) * 100));
       const outPct = Math.min(100, Math.round((rt.outputPeak || 0) * 100));
       const stClass = isRun ? 'ok' : (rt.status === 'ERROR' ? 'err' : 'warn');
-        const stMsg = isRun
+      const stMsg = isRun
         ? `LIVE DSP · ${rt.sampleRate} Hz · ${rt.latencyMs} ms · ${rt.cpuPct}% CPU${rt.xruns ? ` · ${rt.xruns} xruns` : ''}`
         : (rt.status === 'ERROR'
           ? (rt.error || 'Engine error')
-          : (isVst3 ? 'VST3 discovery-only. Add the VST2 (.dll) build for live processing.' : 'Engine stopped — press ▶ Start Engine to process real audio.'));
+          : 'Engine stopped — press ▶ Start Engine to process real audio.');
 
       inspBody.innerHTML =
         `<div class="insp-action-bar">
-          ${!isVst3 ? `<button type="button" class="ctrl-btn ${isRun ? 'danger' : 'active'}" id="plEngineBtn">${isRun ? '■ Stop Engine' : '▶ Start Engine'}</button>` : ''}
-          ${isVst2 ? `<button type="button" class="ctrl-btn active" id="plOpenGuiBtn">Open Plugin GUI</button>` : ''}
+          <button type="button" class="ctrl-btn ${isRun ? 'danger' : 'active'}" id="plEngineBtn">${isRun ? '■ Stop Engine' : '▶ Start Engine'}</button>
+          ${(isVst2 || isVst3) ? `<button type="button" class="ctrl-btn active" id="plOpenGuiBtn">Open Plugin GUI</button>` : ''}
           <button type="button" class="ctrl-btn" id="plLocateBtn">Show on Map</button>
           <button type="button" class="ctrl-btn ${isByp ? 'active' : 'danger'}" id="plBypassBtn">${isByp ? 'Enable' : 'Bypass'}</button>
           <button type="button" class="ctrl-btn danger" id="plDeleteBtn">Delete</button>
@@ -5168,7 +5216,7 @@
           </div>
         </div>
         ${kvGroup('Plugin Identity', [
-          ['Format', isVst2 ? 'VST2 (x64 Native Live DSP)' : (isVst3 ? 'VST3 (Discovery Only)' : 'Built-In Real-Time DSP')],
+          ['Format', isVst2 ? 'VST2 (x64 Native Live DSP)' : (isVst3 ? 'VST3 (x64 Native Live DSP)' : 'Built-In Real-Time DSP')],
           ['Processor', rt.effectName || pn.processorType],
           ['Vendor', rt.vendorName || 'AudioRouteMap'],
           ['I/O Channels', rt.numInputs ? `${rt.numInputs} in / ${rt.numOutputs} out (${rt.numParams} params)` : '2 in / 2 out'],

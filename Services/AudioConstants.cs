@@ -13,6 +13,9 @@ internal static class AudioConstants
     public static readonly Guid IID_IKsJackDescription = new("4509F757-2D46-4637-8E62-CE7DB944F57B");
     public static readonly Guid IID_IKsJackDescription2 = new("478F3A9B-E0C9-4827-9228-6F5505FFE76A");
     public static readonly Guid IID_ISpatialAudioClient = new("BBF8E066-AAAA-49BE-9A4D-FD2A858EA27F");
+    public static readonly Guid IID_IAudioBass = new("A2B1A1D9-4DB3-425D-A2B2-BD335CB3E2E5");
+    public static readonly Guid IID_IAudioMidrange = new("BB11C46F-EC28-493C-B88A-5DB88062CE98");
+    public static readonly Guid IID_IAudioTreble = new("0A717812-694E-4907-B74B-BAFA5CFDCA7B");
 
     public static readonly PropertyKey PKEY_Device_FriendlyName = new(new("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14);
     public static readonly PropertyKey PKEY_Device_DeviceDesc = new(new("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 2);

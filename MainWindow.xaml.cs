@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly AudioConfigController _config;
     private readonly Action _toggleTrayMixer;
     private readonly DispatcherTimer _pollTimer;
+    private AudioEventWatcher? _eventWatcher;
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -102,6 +103,19 @@ public partial class MainWindow : Window
                     PushSettingsToWeb();
                     await RefreshAndPushAsync();
                     if (!_pollTimer.IsEnabled) _pollTimer.Start();
+                    // Start event-driven CoreAudio push watcher (instant refresh on device add/remove/default/BT change)
+                    if (_eventWatcher == null)
+                    {
+                        _eventWatcher = new AudioEventWatcher(needsFull =>
+                        {
+                            Dispatcher.BeginInvoke(async () =>
+                            {
+                                if (_webReady && WindowState != WindowState.Minimized)
+                                    await RefreshAndPushAsync(full: needsFull, clearCaches: needsFull);
+                            });
+                        });
+                        _eventWatcher.Start();
+                    }
                 }
             };
 
@@ -425,8 +439,9 @@ public partial class MainWindow : Window
                         {
                             var node = SettingsService.Current.PluginNodes.FirstOrDefault(n => n.Id == id);
                             if (node == null) return (false, "Plugin node not found.");
-                            if (!node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase))
-                                return (false, "Native GUI editor is only available for VST2 (.dll) plugins.");
+                            if (!node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase) &&
+                                !node.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase))
+                                return (false, "Native GUI editor is only available for VST2 (.dll) and VST3 (.vst3) plugins.");
                             var rtMap = VstAudioEngine.Instance.GetAllRuntimeStates(new[] { node });
                             if (rtMap.TryGetValue(id, out var rt) && rt.IsRunning)
                                 return (true, "");
@@ -455,6 +470,21 @@ public partial class MainWindow : Window
                         string? sInst = root.TryGetProperty("sessionInstanceId", out var si) && si.ValueKind == JsonValueKind.String ? si.GetString() : null;
                         bool optOut = GetOptBool(root, "optOut") ?? false;
                         actionRes = await Task.Run(() => _config.SetSessionDuckingOptOut(epId, pid, sInst, optOut));
+                        break;
+                    }
+                case "setSpeakerLayout":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        uint mask = GetUInt(root, "channelMask");
+                        actionRes = await Task.Run(() => _config.SetSpeakerLayout(epId, mask));
+                        break;
+                    }
+                case "setEndpointTone":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        string band = GetStr(root, "band");
+                        float levelDb = GetOptFiniteFloat(root, "levelDb") ?? 0f;
+                        actionRes = await Task.Run(() => _config.SetEndpointTone(epId, band, levelDb));
                         break;
                     }
                 case "setStartupEnabled":
@@ -682,6 +712,8 @@ public partial class MainWindow : Window
     {
         _webReady = false;
         _pollTimer.Stop();
+        _eventWatcher?.Dispose();
+        _eventWatcher = null;
         _latestSnapshotJson = null;
         try
         {

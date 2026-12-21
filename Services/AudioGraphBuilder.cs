@@ -163,8 +163,15 @@ internal sealed class AudioGraphBuilder
                     ? $" · {jacks[0].ConnectionType} ({(jacks[0].IsConnected ? "Plugged" : "Unplugged")})"
                     : $" · {jacks.Count} jacks ({jacks.Count(j => j.IsConnected)} plugged)")
                 : "";
+            string btConnBit = kd.Bluetooth != null
+                ? string.Join(" · ", new[]
+                {
+                    kd.Bluetooth.IsConnected == true ? "Connected" : (kd.Bluetooth.IsConnected == false ? "Paired" : ""),
+                    kd.Bluetooth.BatteryPercent.HasValue ? $"{kd.Bluetooth.BatteryPercent.Value}% Bat" : ""
+                }.Where(x => !string.IsNullOrEmpty(x)))
+                : "";
             string hwSub = kd.Bluetooth != null
-                ? $"{kd.Bluetooth.ProfileName} · {kd.Bluetooth.MacAddress}"
+                ? $"{kd.Bluetooth.ProfileName} · {kd.Bluetooth.MacAddress}{(string.IsNullOrEmpty(btConnBit) ? "" : $" · {btConnBit}")}"
                 : (kd.IsVirtual ? $"Virtual Bus · {kd.InstanceId}" : $"{kd.ParentChain.FirstOrDefault()?.InstanceId ?? kd.InstanceId}{jackBit}");
 
             string hwBadge = kd.Bluetooth != null
@@ -193,6 +200,8 @@ internal sealed class AudioGraphBuilder
                     ["Parent"] = kd.ParentChain.FirstOrDefault()?.InstanceId ?? "",
                     ["BT MAC"] = kd.Bluetooth?.MacAddress ?? "",
                     ["BT Profile"] = kd.Bluetooth?.ProfileName ?? "",
+                    ["BT Connected"] = kd.Bluetooth?.IsConnected.HasValue == true ? (kd.Bluetooth.IsConnected.Value ? "Yes" : "No") : "",
+                    ["BT Battery"] = kd.Bluetooth?.BatteryPercent.HasValue == true ? $"{kd.Bluetooth.BatteryPercent.Value}%" : "",
                     ["Jacks"] = jacks != null && jacks.Count > 0
                         ? string.Join("; ", jacks.Select(j => $"{j.ConnectionType}/{j.GeoLocation}/{(j.IsConnected ? "Plugged" : "Unplugged")}"))
                         : ""
@@ -996,7 +1005,7 @@ internal sealed class AudioGraphBuilder
                 bool isVst3 = p.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase);
                 rtMap.TryGetValue(p.Id, out var rt);
                 bool engineRunning = rt?.IsRunning == true;
-                string rtStatus = rt?.Status ?? (isVst3 ? "VST3_UNSUPPORTED" : "STOPPED");
+                string rtStatus = rt?.Status ?? "STOPPED";
                 bool hasError = rtStatus == "ERROR";
 
                 string gainTxt = $"{p.GainDb:+0.#;-0.#;0} dB";
@@ -1007,15 +1016,13 @@ internal sealed class AudioGraphBuilder
 
                 string badge = engineRunning
                     ? (isBypassed ? "BYPASS" : "LIVE DSP")
-                    : (hasError ? "ERROR" : (isVst3 ? "VST3 N/A" : (isBypassed ? "BYPASSED" : "STOPPED")));
+                    : (hasError ? "ERROR" : (isBypassed ? "BYPASSED" : "STOPPED"));
 
                 string subtitle = engineRunning
                     ? $"{kindLbl} · {rt!.SampleRate / 1000.0:0.#}kHz · {rt.LatencyMs:0.#}ms · {rt.CpuPct:0.#}% CPU"
                     : (hasError
                         ? $"{kindLbl} · Engine stopped (click for details)"
-                        : (isVst3
-                            ? "VST3 discovery-only (use VST2 .dll for live DSP)"
-                            : $"{kindLbl} · {p.ProcessorType} · {gainTxt} · {wetTxt} · Stopped"));
+                        : $"{kindLbl} · {p.ProcessorType} · {gainTxt} · {wetTxt} · Stopped");
 
                 float outPeak = engineRunning ? rt!.OutputPeak : 0f;
                 bool liveOut = engineRunning && !isBypassed && outPeak > LiveSignalThreshold;
@@ -1060,13 +1067,11 @@ internal sealed class AudioGraphBuilder
                     PeakLevel = outPeak,
                     RefType = "PluginNode",
                     RefId = p.Id,
-                    HealthLevel = hasError ? "error" : (isVst3 ? "warn" : ""),
+                    HealthLevel = hasError ? "error" : "",
                     Metrics = metrics
                 });
                 if (hasError && !string.IsNullOrWhiteSpace(rt?.Error))
                     node.HealthIssues.Add(rt.Error);
-                else if (isVst3)
-                    node.HealthIssues.Add("VST3 hosting requires a Steinberg C++ SDK bridge. Load the VST2 (.dll) build for live processing.");
             }
 
             // Second pass: connect honest wires (real DSP flow when running; dashed patchbay when stopped!)

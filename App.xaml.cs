@@ -64,6 +64,46 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (e.Args.Length >= 2 && e.Args[0] == "--test-vst3")
+        {
+            try
+            {
+                string vst3Path = e.Args[1];
+                string outFile = e.Args.Length >= 3 ? Path.GetFullPath(e.Args[2]) : Path.GetFullPath("vst3_test.txt");
+                using var host = new AudioRouteMap.Native.Vst3Host(vst3Path);
+                bool ok = host.Load(48000, 512, out string err);
+                if (!ok)
+                {
+                    File.WriteAllText(outFile, $"FAIL: {err}");
+                    Shutdown(2);
+                    return;
+                }
+                float[] inL = new float[512], inR = new float[512], outL = new float[512], outR = new float[512];
+                for (int i = 0; i < 512; i++)
+                {
+                    float s = MathF.Sin(2f * MathF.PI * 80f * i / 48000f) * 0.5f;
+                    inL[i] = s; inR[i] = s;
+                }
+                unsafe
+                {
+                    fixed (float* pInL = inL, pInR = inR, pOutL = outL, pOutR = outR)
+                    {
+                        host.ProcessStereo(pInL, pInR, pOutL, pOutR, 512);
+                    }
+                }
+                File.WriteAllText(outFile, $"OK\nName={host.EffectName}\nBinary={host.PluginPath}\nHasEditor={host.HasEditor}\nDelaySamples={host.InitialDelaySamples}\nInPeak={inL.Max(MathF.Abs):F4}\nOutPeak={outL.Max(MathF.Abs):F4}");
+            }
+            catch (Exception ex)
+            {
+                string outFile = e.Args.Length >= 3 ? Path.GetFullPath(e.Args[2]) : Path.GetFullPath("vst3_test.txt");
+                File.WriteAllText(outFile, $"EXC:\n{ex}");
+                Shutdown(1);
+                return;
+            }
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Length >= 2 && e.Args[0] == "--test-vst")
         {
             try

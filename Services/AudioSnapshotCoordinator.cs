@@ -82,6 +82,7 @@ internal sealed class AudioSnapshotCoordinator
                 .Distinct(StringComparer.OrdinalIgnoreCase);
 
             var kernelDevices = _kernelCollector.CollectAudioKernelDevices(extraHardwareIds);
+            BluetoothTelemetryService.PopulateAll(kernelDevices);
             DriverConfigService.PopulateAll(endpoints, kernelDevices);
             var legacyApis = _legacyCollector.Collect(endpoints, kernelDevices);
             var services = _serviceCollector.CollectAudioServices();

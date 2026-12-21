@@ -40,12 +40,17 @@
   - **OS Tuning** panel for **Communications Ducking**, **Accessibility Mono Mix**, **MMCSS** (`SystemResponsiveness`, `Tasks\Audio`, `Tasks\Pro Audio`), and per-driver **`PowerSettings` idle sleep timeout** (`0s` = disable sleep to stop pops/clicks/stutter).
   - Sticky **"Unsaved changes — live refresh paused"** guard so live polls never revert your edits before saving.
 
-- **Native Real-Time VST2 x64 & Built-In DSP Audio Engine (`Plugins` button)**
+- **Native Real-Time VST2 & VST3 x64 Audio Engine (`Plugins` button)**
   - Disabled by default for zero CPU/RAM/scanning overhead; enable anytime with 1 click.
-  - Pure C# x64 **native VST2 host** (`WASAPI Capture/Loopback → VST2 / DSP → WASAPI Render`) with MMCSS `Pro Audio` thread priority, lock-free zero-allocation ring buffer, real `In`/`Out` peak metering, latency & CPU telemetry, and **native plugin GUI windows (`effEditOpen`)**.
-  - Built-in real-time DSP processors (`Gain`, `3-Band EQ`, `Compressor`, `Limiter`, `Noise Gate`, `Stereo Width`) plus **persistent VST chunk/preset saving** in `Documents\AudioRouteMap\settings.json`.
-  - Scans real installed `.dll` VST2 (`LIVE`) and `.vst3` (`Discovery Only`) folders (customizable paths).
-  - Honest telemetry: only shows green **`LIVE DSP`** badge and live output signal when the real engine is actively processing samples; warns clearly when targeting a Capture-only bus (e.g. `B1`) or KS-locked endpoint.
+  - Pure C# x64 **native VST2 & VST3 host** (`Native\Vst2Host.cs` + `Native\Vst3Host.cs`, zero C++ SDK dependencies!) running `WASAPI Capture/Loopback → [Serial Plugin Chain: VST2 / VST3 / Built-In DSP] → WASAPI Render` with MMCSS `Pro Audio` thread priority, smooth adaptive clock-drift resampling, lock-free ring buffer, per-stage `In`/`Out` peak metering, latency/CPU/xrun telemetry, and **native plugin GUI windows** (`effEditOpen` / `IPlugView`).
+  - **Serial plugin-to-plugin chaining**: wire `Endpoint → Plugin A → Plugin B → … → Endpoint` and run the entire chain inside a single zero-drift real-time WASAPI pipeline with cycle detection.
+  - Live-verified against **Denise Audio `Bass XXL.dll` (VST2)**, **`Bass XXL.vst3` (VST3)**, and **ChowDSP `ChowMultiTool.vst3` (VST3)**.
+- **Event-Driven CoreAudio Push Watcher & Live Bluetooth Telemetry**
+  - `IMMNotificationClient` instant device hot-plug, default switch, and Bluetooth state notifications.
+  - Real Bluetooth PnP telemetry via `CfgMgr32`: live `IsConnected` status and HFP **Battery %** (matched by MAC address). *(Note: Windows does not expose active A2DP codec/bitrate via standard PnP/WinRT APIs.)*
+- **Extended Voicemeeter DSP Controls, Hardware Tone & Speaker Layout**
+  - Inline Voicemeeter `Solo`, `Mono`, `Comp`, `Gate`, `Bus EQ ON/OFF`, `Bus Mode (Normal / Mix A / Mix B)`, and `Restart VM Audio Engine` controls.
+  - Physical **Speaker Layout** selector (`Stereo 2.0 / Quad 4.0 / 5.1 / 7.1`) and live **Hardware Tone** sliders (`IAudioBass` / `IAudioMidrange` / `IAudioTreble`) automatically shown on any driver that exposes those KS topology subunits. *(Note: Windows restricts programmatic Spatial Audio engine switching to the companion app owning each format's identity, so Spatial Audio remains read-only.)*
 
 - **5 Deep Inspector Tabs**
   1. `Routing Map`
@@ -60,8 +65,8 @@
 
 Download either build from the [**Releases**](../../releases) page:
 
-- **`AudioRouteMap-v2.1.1-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
-- **`AudioRouteMap-v2.1.1-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
+- **`AudioRouteMap-v3.0.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
+- **`AudioRouteMap-v3.0.0-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
 
 > **Note:** Click **Run as Admin** inside the app when editing protected `HKLM` settings (MMCSS, VB-Audio registry, Driver `PowerSettings`).
 

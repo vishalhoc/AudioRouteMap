@@ -488,6 +488,26 @@ internal sealed class AudioConfigController
         catch (Exception ex) { return (false, ex.Message); }
     }
 
+    public (bool ok, string message) SetSpeakerLayout(string endpointId, uint channelMask)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId)) return (false, "Invalid endpoint ID.");
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                var k = AudioConstants.PKEY_AudioEndpoint_PhysicalSpeakers;
+                var pv = new PropVariant { vt = 19 /* VT_UI4 */, ptr1 = new IntPtr(unchecked((int)channelMask)) };
+                int hr = pc.SetPropertyValue(endpointId, 0, ref k, ref pv);
+                return hr == 0
+                    ? (true, $"Speaker layout updated (mask 0x{channelMask:X}).")
+                    : (false, $"SetSpeakerLayout HRESULT 0x{hr:X8}");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
     public (bool ok, string message) SetEndpointEnabled(string endpointId, bool enabled)
     {
         try
@@ -575,6 +595,124 @@ internal sealed class AudioConfigController
     public (bool ok, string message) SetMicLoudnessEnabled(string endpointId, bool enabled)
     {
         return SetCaptureTopologyToggle(endpointId, new Guid("7D8B1437-DD53-4350-9C1B-1EE2890BD938"), "Loudness", enabled);
+    }
+
+    public (bool ok, string message) SetEndpointTone(string endpointId, string band, float levelDb)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId)) return (false, "Invalid endpoint ID.");
+        if (!float.IsFinite(levelDb)) return (false, "Invalid tone dB value.");
+
+        Guid targetIid = band.Trim().ToLowerInvariant() switch
+        {
+            "bass" => AudioConstants.IID_IAudioBass,
+            "mid" or "midrange" => AudioConstants.IID_IAudioMidrange,
+            "treble" => AudioConstants.IID_IAudioTreble,
+            _ => Guid.Empty
+        };
+        if (targetIid == Guid.Empty) return (false, $"Unsupported tone band '{band}'.");
+        string label = targetIid == AudioConstants.IID_IAudioBass ? "Bass"
+            : targetIid == AudioConstants.IID_IAudioMidrange ? "Midrange" : "Treble";
+
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                return (false, "Endpoint not found.");
+            try
+            {
+                var topoIid = AudioConstants.IID_IDeviceTopology;
+                if (dev.Activate(ref topoIid, CLSCTX_ALL, IntPtr.Zero, out var topoObj) != 0 || topoObj is not IDeviceTopology epTopo)
+                    return (false, $"Hardware {label} topology unavailable.");
+                try
+                {
+                    if (epTopo.GetConnector(0, out var epConn) != 0 || epConn == null)
+                        return (false, $"Hardware {label} connector not found.");
+                    try
+                    {
+                        if (epConn.GetConnectedTo(out var targetConn) != 0 || targetConn is not IPart startPart)
+                            return (false, $"Hardware {label} is not exposed by this driver.");
+                        try
+                        {
+                            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            int changed = WalkAndSetTone(startPart, targetIid, levelDb, visited, 0);
+                            return changed > 0
+                                ? (true, $"Hardware {label} set to {levelDb:+0.#;-0.#;0} dB.")
+                                : (false, $"Hardware {label} control is not exposed by this driver.");
+                        }
+                        finally { Marshal.ReleaseComObject(targetConn); }
+                    }
+                    finally { Marshal.ReleaseComObject(epConn); }
+                }
+                finally { Marshal.ReleaseComObject(topoObj); }
+            }
+            finally { Marshal.ReleaseComObject(dev); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
+
+    private static int WalkAndSetTone(IPart part, Guid targetIid, float levelDb, HashSet<string> visited, int depth)
+    {
+        if (depth > 24 || visited.Count > 64) return 0;
+        part.GetGlobalId(out string gid);
+        if (string.IsNullOrWhiteSpace(gid) || !visited.Add(gid)) return 0;
+
+        int changed = 0;
+        var iidCopy = targetIid;
+        if (part.Activate(CLSCTX_ALL, ref iidCopy, out var obj) == 0 && obj != null)
+        {
+            try
+            {
+                Guid ctx = Guid.Empty;
+                if (obj is IAudioBass bass && bass.GetLevelRange(0, out float minB, out float maxB, out _) == 0)
+                {
+                    if (bass.SetLevelUniform(Math.Clamp(levelDb, minB, maxB), ref ctx) == 0) changed++;
+                }
+                else if (obj is IAudioMidrange mid && mid.GetLevelRange(0, out float minM, out float maxM, out _) == 0)
+                {
+                    if (mid.SetLevelUniform(Math.Clamp(levelDb, minM, maxM), ref ctx) == 0) changed++;
+                }
+                else if (obj is IAudioTreble treb && treb.GetLevelRange(0, out float minT, out float maxT, out _) == 0)
+                {
+                    if (treb.SetLevelUniform(Math.Clamp(levelDb, minT, maxT), ref ctx) == 0) changed++;
+                }
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        }
+
+        int WalkList(int hr, IPartsList? list)
+        {
+            if (hr != 0 || list == null) return 0;
+            int sum = 0;
+            try
+            {
+                list.GetCount(out uint c);
+                for (uint i = 0; i < c; i++)
+                {
+                    if (list.GetPart(i, out var child) == 0 && child != null)
+                    {
+                        try { sum += WalkAndSetTone(child, targetIid, levelDb, visited, depth + 1); }
+                        finally { Marshal.ReleaseComObject(child); }
+                    }
+                }
+            }
+            finally { Marshal.ReleaseComObject(list); }
+            return sum;
+        }
+
+        changed += WalkList(part.EnumPartsIncoming(out var inL), inL);
+        changed += WalkList(part.EnumPartsOutgoing(out var outL), outL);
+
+        if (part is IConnector conn && conn.GetType(out var ct) == 0 && ct == ConnectorType.SoftwareIo &&
+            conn.IsConnected(out bool isC) == 0 && isC &&
+            conn.GetDeviceIdConnectedTo(out string cDev) == 0 &&
+            !string.IsNullOrWhiteSpace(cDev) &&
+            !cDev.StartsWith(@"SWD\MMDEVAPI", StringComparison.OrdinalIgnoreCase) &&
+            conn.GetConnectedTo(out var nextConn) == 0 && nextConn is IPart nextPart)
+        {
+            try { changed += WalkAndSetTone(nextPart, targetIid, levelDb, visited, depth + 1); }
+            finally { Marshal.ReleaseComObject(nextConn); }
+        }
+        return changed;
     }
 
     public (bool ok, string message) BypassAllMicEffects(string endpointId)

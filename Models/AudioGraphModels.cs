@@ -191,6 +191,7 @@ public sealed class AudioEndpointInfo
 
     public EndpointApoPipeline ApoPipeline { get; set; } = new();
     public TopologyPathInfo Topology { get; set; } = new();
+    public List<EndpointToneControl> ToneControls { get; set; } = new();
     public Dictionary<string, string> Properties { get; set; } = new();
     public List<SupportedAudioFormat> SupportedFormats { get; set; } = new();
     public List<RegistryKeyDump> RegistryKeys { get; set; } = new();
@@ -372,6 +373,17 @@ public sealed class TopologyNodeInfo
     public bool? HardwareMuted { get; set; }
     public bool? HardwareAgcEnabled { get; set; }
     public bool? HardwareLoudnessEnabled { get; set; }
+    public List<EndpointToneControl> ToneControls { get; set; } = new();
+}
+
+public sealed class EndpointToneControl
+{
+    public string Band { get; set; } = ""; // Bass | Midrange | Treble
+    public float LevelDb { get; set; }
+    public float MinDb { get; set; }
+    public float MaxDb { get; set; }
+    public float StepDb { get; set; }
+    public uint ChannelCount { get; set; }
 }
 
 public sealed class TopologyEdgeInfo
@@ -538,6 +550,8 @@ public sealed class BluetoothDeviceDetail
     public string ProfileUuid { get; set; } = "";
     public string ProfileName { get; set; } = ""; // A2DP Sink | Hands-Free HFP | Headset HSP | AVRCP
     public string TransportType { get; set; } = "";
+    public bool? IsConnected { get; set; }
+    public int? BatteryPercent { get; set; }
 }
 
 public sealed class ParentBusNode
