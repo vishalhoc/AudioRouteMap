@@ -32,9 +32,27 @@ internal sealed unsafe class VstAudioEngine : IDisposable
     [DllImport("winmm.dll")]
     private static extern uint timeEndPeriod(uint uPeriod);
 
-    private readonly ConcurrentDictionary<string, PluginPipeline> _pipelines = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, IPluginPipeline> _pipelines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PluginRuntimeState> _lastStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _ctlLock = new();
+    private volatile AudioSnapshot? _latestSnapshot;
+    private Func<AudioSnapshot>? _snapshotProvider;
+
+    public void UpdateSnapshot(AudioSnapshot? snapshot) => _latestSnapshot = snapshot;
+    public void SetSnapshotProvider(Func<AudioSnapshot> provider) => _snapshotProvider = provider;
+
+    private AudioSnapshot? GetSnapshotSafe()
+    {
+        var s = _latestSnapshot;
+        if (s != null) return s;
+        try
+        {
+            s = _snapshotProvider?.Invoke();
+            if (s != null) _latestSnapshot = s;
+        }
+        catch { }
+        return s;
+    }
 
     private VstAudioEngine() { }
 
@@ -107,7 +125,87 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             foreach (var cn in chain)
                 StopPipelineInternal(cn.Id);
 
-            // Resolve endpoints (including Voicemeeter bus hints & helpful diagnostics)
+            // Native Exclusive IASIO Send/Return Host (just like Cantabile!):
+            // When BOTH Input and Output point to the SAME ASIO driver (e.g. Voicemeeter Insert Virtual ASIO,
+            // Voicemeeter Potato Insert Virtual ASIO, Virtual/AUX/VAIO3 ASIO, or hardware ASIO), stream directly
+            // via native ASIOCreateBuffers + ASIOStart + bufferSwitch with zero Windows mixer overhead!
+            var inAsio = ParseAsioRef(rootInputId);
+            var outAsio = ParseAsioRef(finalOutputId);
+            if (inAsio.isAsio && outAsio.isAsio &&
+                string.Equals(inAsio.driverName, outAsio.driverName, StringComparison.OrdinalIgnoreCase))
+            {
+                var snap = GetSnapshotSafe();
+                var drv = snap?.LegacyApis?.AsioDrivers?.FirstOrDefault(a =>
+                    string.Equals(a.Name, inAsio.driverName, StringComparison.OrdinalIgnoreCase));
+                if (drv == null || string.IsNullOrWhiteSpace(drv.Clsid))
+                {
+                    string errMsg = $"ASIO driver '{inAsio.driverName}' CLSID not found in registry.";
+                    foreach (var cn in chain)
+                        _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = errMsg };
+                    return (false, errMsg);
+                }
+
+                int inCount = Math.Clamp(chain[0].InputChannels > 0 ? chain[0].InputChannels : 2, 1, 8);
+                int outCount = Math.Clamp(chain[^1].OutputChannels > 0 ? chain[^1].OutputChannels : 2, 1, 8);
+                int inOff = Math.Clamp(chain[0].InputChannelOffset, 0, 126);
+                if (inOff == 0 && inAsio.chOffset.HasValue) inOff = Math.Clamp(inAsio.chOffset.Value, 0, 126);
+                int outOff = Math.Clamp(chain[^1].OutputChannelOffset, 0, 126);
+                if (outOff == 0 && outAsio.chOffset.HasValue) outOff = Math.Clamp(outAsio.chOffset.Value, 0, 126);
+
+                int drvMaxIn = Math.Max(1, drv.InputChannelNames.Count > 0 ? drv.InputChannelNames.Count : Math.Max(2, drv.InputChannels));
+                int drvMaxOut = Math.Max(1, drv.OutputChannelNames.Count > 0 ? drv.OutputChannelNames.Count : Math.Max(2, drv.OutputChannels));
+                int[] inChs = BuildEffectiveChannelMap(chain[0].InputChannelMap, inCount, inOff, drvMaxIn);
+                int[] outChs = BuildEffectiveChannelMap(chain[^1].OutputChannelMap, outCount, outOff, drvMaxOut);
+                int prefBuf = chain[0].PreferredBufferFrames > 0 ? chain[0].PreferredBufferFrames : 0;
+
+                string inChName = FormatAsioMapLabel(drv, true, inChs);
+                string outChName = FormatAsioMapLabel(drv, false, outChs);
+                string inDesc = $"ASIO {drv.Name} IN [{inChName}]";
+                string outDesc = $"ASIO {drv.Name} OUT [{outChName}]";
+
+                var asioPipe = new AsioHostPipeline(chain, drv.Clsid, inChs, outChs, inDesc, outDesc, prefBuf);
+                var (aOk, aErr) = asioPipe.Start();
+                if (!aOk)
+                {
+                    asioPipe.Dispose();
+                    foreach (var cn in chain)
+                        _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = aErr, ResolvedInputName = inDesc, ResolvedOutputName = outDesc };
+                    return (false, aErr);
+                }
+
+                foreach (var cn in chain)
+                {
+                    _pipelines[cn.Id] = asioPipe;
+                    _lastStates[cn.Id] = asioPipe.GetStageSnapshot(cn.Id);
+                }
+                string asioChainLbl = string.Join(" → ", chain.Select(c => c.Name));
+                return (true, $"LIVE Native ASIO ({asioPipe.SampleRate}Hz · {asioPipe.BufferFrames}f): {inDesc} → {asioChainLbl} → {outDesc}");
+            }
+
+            // Helpful Cantabile-style message if user picked an Insert ASIO driver on only one side OR mixed two different ASIO drivers
+            if (inAsio.isAsio && outAsio.isAsio && !string.Equals(inAsio.driverName, outAsio.driverName, StringComparison.OrdinalIgnoreCase))
+            {
+                string msg = $"Mismatched ASIO drivers: Input is '{inAsio.driverName}', Output is '{outAsio.driverName}'. Native ASIO Send/Return must use the SAME driver on BOTH sides (e.g. 'Voicemeeter Potato Insert Virtual ASIO' for both Input & Output).";
+                foreach (var cn in chain)
+                    _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = msg };
+                return (false, msg);
+            }
+            if (inAsio.isAsio && inAsio.driverName.Contains("Insert", StringComparison.OrdinalIgnoreCase))
+            {
+                string msg = $"'{inAsio.driverName}' is a Send/Return Insert ASIO driver (just like Cantabile). Set Output to the SAME '{inAsio.driverName}' driver (e.g. same strip channel pair) to return processed audio into Voicemeeter.";
+                foreach (var cn in chain)
+                    _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = msg };
+                return (false, msg);
+            }
+            if (outAsio.isAsio && outAsio.driverName.Contains("Insert", StringComparison.OrdinalIgnoreCase))
+            {
+                string msg = $"'{outAsio.driverName}' is a Send/Return Insert ASIO driver. Set Input to the SAME '{outAsio.driverName}' driver to intercept & process that Voicemeeter strip.";
+                foreach (var cn in chain)
+                    _lastStates[cn.Id] = new PluginRuntimeState { Status = "ERROR", Error = msg };
+                return (false, msg);
+            }
+
+            // Resolve WASAPI endpoints (including Voicemeeter bus hints & helpful diagnostics)
             var (inOk, inEpId, inName, inIsLoopback, inErr) = ResolveInputEndpoint(rootInputId);
             if (!inOk)
             {
@@ -157,7 +255,9 @@ internal sealed unsafe class VstAudioEngine : IDisposable
     private static (bool ok, List<PluginNodeConfig> chain, string rootInput, string finalOutput, string error) ResolveChain(string startId)
     {
         var allNodes = SettingsService.Current.PluginNodes;
-        var byId = allNodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        var byId = new Dictionary<string, PluginNodeConfig>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in allNodes)
+            if (!string.IsNullOrWhiteSpace(n.Id)) byId[n.Id] = n;
         if (!byId.TryGetValue(startId, out var start))
             return (false, new(), "", "", "Plugin node not found.");
 
@@ -314,61 +414,185 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         return pipe.OpenStageEditor(pluginId);
     }
 
-    private static (bool ok, string epId, string name, bool isLoopback, string error) ResolveInputEndpoint(string rawId)
+    private (bool ok, string epId, string name, bool isLoopback, string error) ResolveInputEndpoint(string rawId)
     {
         if (string.IsNullOrWhiteSpace(rawId))
-            return (false, "", "", false, "No Input source wired. Connect a Render endpoint (for loopback) or a Capture mic to the plugin's Input port.");
+            return (false, "", "", false, "No Input source wired. Connect a WASAPI, MME, DirectSound, KS, or ASIO Virtual source to the plugin's Input port.");
 
         if (rawId.StartsWith("ep:", StringComparison.OrdinalIgnoreCase))
         {
             string epId = rawId[3..];
             bool isRender = epId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase);
-            string friendly = GetEndpointFriendlyName(epId);
-            return (true, epId, friendly, isRender, "");
+            return (true, epId, GetEndpointFriendlyName(epId), isRender, "");
+        }
+
+        if (rawId.StartsWith("ks:", StringComparison.OrdinalIgnoreCase))
+        {
+            string epId = rawId[3..];
+            bool isRender = epId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase);
+            return (true, epId, $"KS → {GetEndpointFriendlyName(epId)}", isRender, "");
+        }
+
+        var snapNow = GetSnapshotSafe();
+
+        if (rawId.StartsWith("mme:out:", StringComparison.OrdinalIgnoreCase) && int.TryParse(rawId[8..], out int mOutId))
+        {
+            var m = snapNow?.LegacyApis?.WaveOutDevices?.FirstOrDefault(w => w.DeviceId == mOutId);
+            if (m != null && !string.IsNullOrEmpty(m.MappedEndpointId))
+                return (true, m.MappedEndpointId, $"MME waveOut[{mOutId}] → {GetEndpointFriendlyName(m.MappedEndpointId)}", true, "");
+            return (false, "", "", false, $"MME waveOut[{mOutId}] is not mapped to an active Windows endpoint.");
+        }
+
+        if (rawId.StartsWith("mme:in:", StringComparison.OrdinalIgnoreCase) && int.TryParse(rawId[7..], out int mInId))
+        {
+            var m = snapNow?.LegacyApis?.WaveInDevices?.FirstOrDefault(w => w.DeviceId == mInId);
+            if (m != null && !string.IsNullOrEmpty(m.MappedEndpointId))
+                return (true, m.MappedEndpointId, $"MME waveIn[{mInId}] → {GetEndpointFriendlyName(m.MappedEndpointId)}", false, "");
+            return (false, "", "", false, $"MME waveIn[{mInId}] is not mapped to an active Windows endpoint.");
+        }
+
+        if (rawId.StartsWith("ds:out:", StringComparison.OrdinalIgnoreCase))
+        {
+            string guid = rawId[7..];
+            var d = snapNow?.LegacyApis?.DirectSoundRender?.FirstOrDefault(x => string.Equals(x.Guid, guid, StringComparison.OrdinalIgnoreCase));
+            if (d != null && !string.IsNullOrEmpty(d.MappedEndpointId))
+                return (true, d.MappedEndpointId, $"DSound → {GetEndpointFriendlyName(d.MappedEndpointId)}", true, "");
+            return (false, "", "", false, $"DirectSound Render '{guid}' is not mapped to an active Windows endpoint.");
+        }
+
+        if (rawId.StartsWith("ds:in:", StringComparison.OrdinalIgnoreCase))
+        {
+            string guid = rawId[6..];
+            var d = snapNow?.LegacyApis?.DirectSoundCapture?.FirstOrDefault(x => string.Equals(x.Guid, guid, StringComparison.OrdinalIgnoreCase));
+            if (d != null && !string.IsNullOrEmpty(d.MappedEndpointId))
+                return (true, d.MappedEndpointId, $"DSound → {GetEndpointFriendlyName(d.MappedEndpointId)}", false, "");
+            return (false, "", "", false, $"DirectSound Capture '{guid}' is not mapped to an active Windows endpoint.");
+        }
+
+        if (rawId.StartsWith("asio:", StringComparison.OrdinalIgnoreCase))
+        {
+            string rest = rawId[5..];
+            // Support channel-scoped IDs: asio:<name>:in:<ch> or asio:<name>:out:<ch>
+            bool wantIn = false;
+            string name = rest;
+            int inIdx = rest.LastIndexOf(":in:", StringComparison.OrdinalIgnoreCase);
+            int outIdx = rest.LastIndexOf(":out:", StringComparison.OrdinalIgnoreCase);
+            if (inIdx > 0) { name = rest[..inIdx]; wantIn = true; }
+            else if (outIdx > 0) { name = rest[..outIdx]; }
+
+            var a = snapNow?.LegacyApis?.AsioDrivers?.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (a != null)
+            {
+                if (wantIn && !string.IsNullOrEmpty(a.MappedCaptureEndpointId))
+                    return (true, a.MappedCaptureEndpointId, $"ASIO {a.Name} In → {GetEndpointFriendlyName(a.MappedCaptureEndpointId)}", false, "");
+                if (!wantIn && !string.IsNullOrEmpty(a.MappedEndpointId))
+                    return (true, a.MappedEndpointId, $"ASIO {a.Name} Out → {GetEndpointFriendlyName(a.MappedEndpointId)}", true, "");
+                if (!string.IsNullOrEmpty(a.MappedCaptureEndpointId))
+                    return (true, a.MappedCaptureEndpointId, $"ASIO {a.Name} In → {GetEndpointFriendlyName(a.MappedCaptureEndpointId)}", false, "");
+            }
+            return (false, "", "", false, $"ASIO driver '{name}' does not expose a mapped Windows {(wantIn ? "Capture" : "endpoint")} (Insert buses require exclusive ASIO host mode).");
         }
 
         if (rawId.StartsWith("vm:", StringComparison.OrdinalIgnoreCase))
         {
             string[] parts = rawId.Split(':');
             string busId = parts.Length >= 3 ? parts[2] : rawId;
-            return (false, "", "", false, $"Voicemeeter Bus '{busId}' is an internal DSP bus node. Wire the plugin Input from its Windows endpoint (e.g. 'Voicemeeter Out {busId}' Capture or 'Voicemeeter Input' Render).");
+            if (int.TryParse(parts.Length >= 2 ? parts[1] : "", out int vmPid))
+            {
+                var bus = _latestSnapshot?.VirtualRouters?.FirstOrDefault(r => r.ProcessId == vmPid)?.Buses?.FirstOrDefault(b => string.Equals(b.BusId, busId, StringComparison.OrdinalIgnoreCase));
+                if (bus != null && !string.IsNullOrEmpty(bus.TargetEndpointId))
+                {
+                    bool isRender = bus.TargetEndpointId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase);
+                    return (true, bus.TargetEndpointId, $"VM Bus {busId} → {GetEndpointFriendlyName(bus.TargetEndpointId)}", isRender, "");
+                }
+            }
+            return (false, "", "", false, $"Voicemeeter Bus '{busId}' has no direct Windows endpoint. Wire from its endpoint (e.g. 'Voicemeeter Out {busId}' or 'Voicemeeter Input').");
         }
 
         if (rawId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
-            return (false, "", "", false, "Chain head must connect to a Windows Render (loopback) or Capture endpoint (ep:...).");
+            return (false, "", "", false, "Chain head must connect to a Windows Render (loopback), Capture, MME, DSound, KS, or mapped ASIO source.");
 
-        return (false, "", "", false, $"Unsupported Input source '{rawId}'. Connect a Windows Render or Capture endpoint (ep:...).");
+        return (false, "", "", false, $"Unsupported Input source '{rawId}'. Connect a WASAPI, MME, DirectSound, KS, or mapped ASIO node.");
     }
 
-    private static (bool ok, string epId, string name, string error) ResolveOutputEndpoint(string rawId)
+    private (bool ok, string epId, string name, string error) ResolveOutputEndpoint(string rawId)
     {
         if (string.IsNullOrWhiteSpace(rawId))
-            return (false, "", "", "No Output target wired. Connect a free Windows Render endpoint (e.g. CABLE Input, Hi-Fi Cable Input, or Voicemeeter In 1).");
+            return (false, "", "", "No Output target wired. Connect a Render endpoint via WASAPI, MME waveOut, DirectSound Render, KS, or mapped ASIO.");
 
         if (rawId.StartsWith("ep:", StringComparison.OrdinalIgnoreCase))
         {
             string epId = rawId[3..];
             string friendly = GetEndpointFriendlyName(epId);
             if (!epId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase))
-                return (false, "", friendly, $"'{friendly}' is a Capture (recording) endpoint. Windows WASAPI can only render into a Render (playback) endpoint (e.g. CABLE Input, Voicemeeter In 1, or Headphones).");
+                return (false, "", friendly, $"'{friendly}' is a Capture (recording) endpoint. Windows audio can only render into a Render (playback) endpoint (e.g. CABLE Input, Voicemeeter In 1, or Headphones).");
             return (true, epId, friendly, "");
+        }
+
+        if (rawId.StartsWith("ks:", StringComparison.OrdinalIgnoreCase))
+        {
+            string epId = rawId[3..];
+            string friendly = GetEndpointFriendlyName(epId);
+            if (!epId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase))
+                return (false, "", friendly, $"KS '{friendly}' is a Capture device — choose a Render KS/Endpoint target for Output.");
+            return (true, epId, $"KS → {friendly}", "");
+        }
+
+        var snapOut = GetSnapshotSafe();
+
+        if (rawId.StartsWith("mme:out:", StringComparison.OrdinalIgnoreCase) && int.TryParse(rawId[8..], out int mOutId))
+        {
+            var m = snapOut?.LegacyApis?.WaveOutDevices?.FirstOrDefault(w => w.DeviceId == mOutId);
+            if (m != null && !string.IsNullOrEmpty(m.MappedEndpointId) && m.MappedEndpointId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase))
+                return (true, m.MappedEndpointId, $"MME waveOut[{mOutId}] → {GetEndpointFriendlyName(m.MappedEndpointId)}", "");
+            return (false, "", "", $"MME waveOut[{mOutId}] is not mapped to an active Render endpoint.");
+        }
+
+        if (rawId.StartsWith("ds:out:", StringComparison.OrdinalIgnoreCase))
+        {
+            string guid = rawId[7..];
+            var d = snapOut?.LegacyApis?.DirectSoundRender?.FirstOrDefault(x => string.Equals(x.Guid, guid, StringComparison.OrdinalIgnoreCase));
+            if (d != null && !string.IsNullOrEmpty(d.MappedEndpointId) && d.MappedEndpointId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase))
+                return (true, d.MappedEndpointId, $"DSound → {GetEndpointFriendlyName(d.MappedEndpointId)}", "");
+            return (false, "", "", $"DirectSound Render '{guid}' is not mapped to an active Render endpoint.");
+        }
+
+        if (rawId.StartsWith("asio:", StringComparison.OrdinalIgnoreCase))
+        {
+            string rest = rawId[5..];
+            int outIdx = rest.LastIndexOf(":out:", StringComparison.OrdinalIgnoreCase);
+            int inIdx = rest.LastIndexOf(":in:", StringComparison.OrdinalIgnoreCase);
+            if (inIdx > 0)
+                return (false, "", "", $"ASIO Input channels ({rest[..inIdx]}) are Capture buses — route Plugin Output to an ASIO Output channel (Render strip) instead.");
+            string name = outIdx > 0 ? rest[..outIdx] : rest;
+            var a = snapOut?.LegacyApis?.AsioDrivers?.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (a != null && !string.IsNullOrEmpty(a.MappedEndpointId) && a.MappedEndpointId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase))
+                return (true, a.MappedEndpointId, $"ASIO {a.Name} Out → {GetEndpointFriendlyName(a.MappedEndpointId)}", "");
+            return (false, "", "", $"ASIO driver '{name}' does not expose a mapped Render endpoint.");
         }
 
         if (rawId.StartsWith("vm:", StringComparison.OrdinalIgnoreCase))
         {
             string[] parts = rawId.Split(':');
             string busId = parts.Length >= 3 ? parts[2] : rawId;
-            if (busId.StartsWith("B", StringComparison.OrdinalIgnoreCase))
+            if (int.TryParse(parts.Length >= 2 ? parts[1] : "", out int vmPid))
             {
-                return (false, "", "", $"Voicemeeter Bus '{busId}' is a virtual Capture output — Windows cannot render directly into it. Route Output to a Render endpoint (e.g. 'CABLE Input' or 'Voicemeeter In 1'), then enable {busId} on that strip in Voicemeeter.");
+                var bus = _latestSnapshot?.VirtualRouters?.FirstOrDefault(r => r.ProcessId == vmPid)?.Buses?.FirstOrDefault(b => string.Equals(b.BusId, busId, StringComparison.OrdinalIgnoreCase));
+                if (bus != null && !string.IsNullOrEmpty(bus.TargetEndpointId) && bus.TargetEndpointId.StartsWith("{0.0.0", StringComparison.OrdinalIgnoreCase))
+                    return (true, bus.TargetEndpointId, $"VM Bus {busId} → {GetEndpointFriendlyName(bus.TargetEndpointId)}", "");
             }
-            return (false, "", "", $"Voicemeeter Bus '{busId}' is an internal DSP bus. Route Output to its underlying Render endpoint (or 'CABLE Input' / 'Voicemeeter In 1') instead.");
+            if (busId.StartsWith("B", StringComparison.OrdinalIgnoreCase))
+                return (false, "", "", $"Voicemeeter Bus '{busId}' is a virtual Capture output — route Output to a Render endpoint (e.g. 'CABLE Input' or 'Voicemeeter In 1').");
+            return (false, "", "", $"Voicemeeter Bus '{busId}' is an internal DSP bus — route Output to its Render endpoint instead.");
         }
 
-        if (rawId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
-            return (false, "", "", "Chain tail must connect to a Windows Render endpoint (e.g. CABLE Input or Voicemeeter In 1).");
+        if (rawId.StartsWith("mme:in:", StringComparison.OrdinalIgnoreCase) || rawId.StartsWith("ds:in:", StringComparison.OrdinalIgnoreCase))
+            return (false, "", "", "Capture (recording) devices cannot be used as a Plugin Output target. Choose a Render device.");
 
-        return (false, "", "", $"Unsupported Output target '{rawId}'. Connect a Windows Render endpoint (ep:...).");
+        if (rawId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
+            return (false, "", "", "Chain tail must connect to a Render endpoint (WASAPI, MME waveOut, DirectSound Render, KS, or mapped ASIO).");
+
+        return (false, "", "", $"Unsupported Output target '{rawId}'. Connect a Render endpoint via WASAPI, MME, DirectSound, KS, or mapped ASIO.");
     }
 
     private static string GetEndpointFriendlyName(string epId)
@@ -441,6 +665,21 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         public Vst2Host? Vst2;
         public Vst3Host? Vst3;
 
+        public volatile float InputTrimLin = 1f;
+        public volatile float Pan;
+        public volatile bool SwapInputLR;
+        public volatile bool SwapOutputLR;
+        public volatile bool MonoSumInput;
+        public volatile bool InvertPhaseL;
+        public volatile bool InvertPhaseR;
+        public volatile bool DcBlockEnabled;
+        public volatile float StereoWidth = 1f;
+        public volatile bool SoftClipEnabled = true;
+        public volatile float ClipCeilingLin = 1f;
+
+        // 1-pole DC blocker state (~10 Hz high-pass)
+        public float DcInL, DcOutL, DcInR, DcOutR;
+
         public float EnvFollower;
         public int EqCachedSr;
         public double Lb0, Lb1, Lb2, La1, La2;
@@ -465,9 +704,20 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         {
             Bypassed = cfg.Bypassed || !cfg.Enabled;
             GainLin = MathF.Pow(10f, Math.Clamp(cfg.GainDb, -60f, 24f) / 20f);
+            InputTrimLin = MathF.Pow(10f, Math.Clamp(cfg.InputTrimDb, -24f, 24f) / 20f);
+            Pan = Math.Clamp(cfg.Pan, -1f, 1f);
             WetDry = Math.Clamp(cfg.WetDry, 0f, 1f);
             ThresholdDb = Math.Clamp(cfg.ThresholdDb, -60f, 0f);
             Ratio = Math.Clamp(cfg.Ratio, 1f, 20f);
+            SwapInputLR = cfg.SwapInputLR;
+            SwapOutputLR = cfg.SwapOutputLR;
+            MonoSumInput = cfg.MonoSumInput;
+            InvertPhaseL = cfg.InvertPhaseL;
+            InvertPhaseR = cfg.InvertPhaseR;
+            DcBlockEnabled = cfg.DcBlockEnabled;
+            StereoWidth = Math.Clamp(cfg.StereoWidth >= 0f ? cfg.StereoWidth : 1f, 0f, 2f);
+            SoftClipEnabled = cfg.SoftClipEnabled;
+            ClipCeilingLin = MathF.Pow(10f, Math.Clamp(cfg.ClipCeilingDb, -12f, 0f) / 20f);
         }
 
         public void SaveChunk()
@@ -497,7 +747,374 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         }
     }
 
-    private sealed class PluginPipeline : IDisposable
+    private static (bool isAsio, string driverName, bool isIn, int? chOffset) ParseAsioRef(string rawId)
+    {
+        if (string.IsNullOrWhiteSpace(rawId) || !rawId.StartsWith("asio:", StringComparison.OrdinalIgnoreCase))
+            return (false, "", false, null);
+        string rest = rawId[5..];
+        if (rest.EndsWith("::IN", StringComparison.OrdinalIgnoreCase))
+            return (true, rest[..^4], true, 0);
+        if (rest.EndsWith("::OUT", StringComparison.OrdinalIgnoreCase))
+            return (true, rest[..^5], false, 0);
+        int inIdx = rest.LastIndexOf(":in:", StringComparison.OrdinalIgnoreCase);
+        if (inIdx > 0 && int.TryParse(rest[(inIdx + 4)..], out int inCh))
+            return (true, rest[..inIdx], true, inCh);
+        int outIdx = rest.LastIndexOf(":out:", StringComparison.OrdinalIgnoreCase);
+        if (outIdx > 0 && int.TryParse(rest[(outIdx + 5)..], out int outCh))
+            return (true, rest[..outIdx], false, outCh);
+        return (true, rest, false, null);
+    }
+
+    private static int[] BuildEffectiveChannelMap(List<int>? map, int count, int fallbackOffset, int maxAvail)
+    {
+        int n = Math.Clamp(count, 1, 8);
+        int cap = Math.Max(1, maxAvail);
+        var res = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int raw = (map != null && i < map.Count && map[i] >= 0) ? map[i] : (fallbackOffset + i);
+            res[i] = Math.Clamp(raw, 0, cap - 1);
+        }
+        return res;
+    }
+
+    private static string FormatAsioMapLabel(AsioDriverInfo drv, bool isIn, int[] chs)
+    {
+        var list = isIn ? drv.InputChannelNames : drv.OutputChannelNames;
+        if (chs.Length == 0) return "None";
+        if (chs.Length <= 2)
+        {
+            return string.Join(" / ", chs.Select(c =>
+                c >= 0 && c < list.Count ? $"#{c + 1} {list[c]}" : $"Ch {c + 1}"));
+        }
+        return $"{chs.Length}ch ({string.Join(",", chs.Select(c => $"#{c + 1}"))})";
+    }
+
+    private static string GetAsioChannelLabel(AsioDriverInfo drv, bool isIn, int chIdx)
+    {
+        var list = isIn ? drv.InputChannelNames : drv.OutputChannelNames;
+        if (chIdx >= 0 && chIdx < list.Count)
+        {
+            string n1 = list[chIdx];
+            string n2 = (chIdx + 1 < list.Count) ? $" / {list[chIdx + 1]}" : "";
+            return $"#{chIdx + 1}{((chIdx + 1 < list.Count) ? $"-{chIdx + 2}" : "")} {n1}{n2}";
+        }
+        return $"Ch {chIdx + 1}-{chIdx + 2}";
+    }
+
+    private interface IPluginPipeline : IDisposable
+    {
+        IReadOnlyList<string> NodeIds { get; }
+        bool IsRunning { get; }
+        (bool ok, string error) Start();
+        void UpdateStageParams(PluginNodeConfig cfg);
+        (bool ok, string message) OpenStageEditor(string nodeId);
+        PluginRuntimeState GetStageSnapshot(string nodeId);
+    }
+
+    /// <summary>
+    /// Native exclusive IASIO Send/Return pipeline powered by AsioHostEngine (zero Windows mixer!).
+    /// Handles Voicemeeter Insert Virtual ASIO (22ch), Potato Insert Virtual ASIO (34ch),
+    /// Virtual/AUX/VAIO3 ASIO, and real x64 hardware ASIO drivers directly via bufferSwitch.
+    /// </summary>
+    private sealed class AsioHostPipeline : IPluginPipeline
+    {
+        private readonly DspStage[] _stages;
+        private readonly string _clsid;
+        private readonly int[] _inChs;
+        private readonly int[] _outChs;
+        private readonly int _prefBuf;
+        private readonly string _inName, _outName;
+        private AsioHostEngine? _asio;
+        private float[] _tmpA = Array.Empty<float>();
+        private float[] _tmpB = Array.Empty<float>();
+        private float[] _procL = Array.Empty<float>();
+        private float[] _procR = Array.Empty<float>();
+        private volatile bool _isRunning;
+        private string _lastError = "";
+
+        public IReadOnlyList<string> NodeIds => _stages.Select(s => s.NodeId).ToList();
+        public bool IsRunning => _isRunning && (_asio?.IsRunning ?? false);
+        public int SampleRate => _asio?.SampleRate ?? 44100;
+        public int BufferFrames => _asio?.BufferFrames ?? 512;
+
+        public AsioHostPipeline(List<PluginNodeConfig> chain, string clsid, int[] inChs, int[] outChs, string inName, string outName, int prefBuf = 0)
+        {
+            _stages = chain.Select(c => new DspStage(c)).ToArray();
+            _clsid = clsid;
+            _inChs = inChs.Length > 0 ? inChs : new[] { 0, 1 };
+            _outChs = outChs.Length > 0 ? outChs : new[] { 0, 1 };
+            _inName = inName;
+            _outName = outName;
+            _prefBuf = prefBuf;
+        }
+
+        public (bool ok, string error) Start()
+        {
+            _asio = new AsioHostEngine(_clsid, _inChs, _outChs, ProcessAsioMultiBlock, _prefBuf);
+            var (_, probedSr, probedBuf, probeErr) = _asio.ProbeInfoOnly();
+            int sr = probedSr >= 8000 ? probedSr : 44100;
+            int buf = _prefBuf >= 64 ? _prefBuf : (probedBuf >= 32 ? probedBuf : 512);
+            if (!string.IsNullOrEmpty(probeErr))
+            {
+                _lastError = probeErr;
+                return (false, probeErr);
+            }
+
+            _tmpA = new float[Math.Max(buf, 4096)];
+            _tmpB = new float[Math.Max(buf, 4096)];
+            _procL = new float[Math.Max(buf, 4096)];
+            _procR = new float[Math.Max(buf, 4096)];
+
+            foreach (var st in _stages)
+            {
+                if (st.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase))
+                {
+                    st.Vst2 = new Vst2Host(st.PluginPath);
+                    if (!st.Vst2.Load(sr, buf, out string loadErr))
+                    {
+                        DisposeStages();
+                        return (false, $"{st.NodeName}: {loadErr}");
+                    }
+                    if (!string.IsNullOrWhiteSpace(st.InitialChunk))
+                        st.Vst2.SetStateBase64(st.InitialChunk);
+                }
+                else if (st.Kind.Equals("VST3", StringComparison.OrdinalIgnoreCase))
+                {
+                    st.Vst3 = new Vst3Host(st.PluginPath);
+                    if (!st.Vst3.Load(sr, buf, out string loadErr))
+                    {
+                        DisposeStages();
+                        return (false, $"{st.NodeName}: {loadErr}");
+                    }
+                }
+            }
+
+            var (ok, err) = _asio.Start();
+            if (!ok)
+            {
+                _lastError = err;
+                DisposeStages();
+                return (false, err);
+            }
+            _isRunning = true;
+            return (true, "");
+        }
+
+        private void ProcessAsioMultiBlock(float[][] ins, float[][] outs, int frames)
+        {
+            if (frames <= 0 || frames > _tmpA.Length || ins.Length == 0 || outs.Length == 0)
+                return;
+
+            // Load primary L/R pair (supports mono 1ch cleanly)
+            float[] srcL = ins[0];
+            float[] srcR = ins.Length > 1 ? ins[1] : ins[0];
+            Array.Copy(srcL, _tmpA, frames);
+            Array.Copy(srcR, _tmpB, frames);
+
+            for (int si = 0; si < _stages.Length; si++)
+            {
+                var st = _stages[si];
+                bool bypassed = st.Bypassed;
+                float inTrim = bypassed ? 1f : st.InputTrimLin;
+                bool swapIn = !bypassed && st.SwapInputLR;
+                bool monoIn = !bypassed && st.MonoSumInput;
+                float phL = (!bypassed && st.InvertPhaseL) ? -1f : 1f;
+                float phR = (!bypassed && st.InvertPhaseR) ? -1f : 1f;
+
+                float sInPk = 0f;
+                for (int i = 0; i < frames; i++)
+                {
+                    float l = _tmpA[i] * inTrim;
+                    float r = _tmpB[i] * inTrim;
+                    if (swapIn) { float t = l; l = r; r = t; }
+                    if (monoIn) { float m = 0.5f * (l + r); l = m; r = m; }
+                    l *= phL; r *= phR;
+                    _tmpA[i] = l; _tmpB[i] = r;
+                    float a = MathF.Max(MathF.Abs(l), MathF.Abs(r));
+                    if (a > sInPk) sInPk = a;
+                }
+                float prevIn = Volatile.Read(ref st.InPeak);
+                Volatile.Write(ref st.InPeak, sInPk > prevIn ? sInPk : prevIn * 0.85f);
+
+                if (bypassed)
+                {
+                    Array.Copy(_tmpA, _procL, frames);
+                    Array.Copy(_tmpB, _procR, frames);
+                }
+                else if (st.Vst2 != null)
+                {
+                    fixed (float* pInL = _tmpA, pInR = _tmpB, pOutL = _procL, pOutR = _procR)
+                        st.Vst2.ProcessStereo(pInL, pInR, pOutL, pOutR, frames);
+                }
+                else if (st.Vst3 != null)
+                {
+                    fixed (float* pInL = _tmpA, pInR = _tmpB, pOutL = _procL, pOutR = _procR)
+                        st.Vst3.ProcessStereo(pInL, pInR, pOutL, pOutR, frames);
+                }
+                else
+                {
+                    PluginPipeline.ProcessBuiltinDspShared(st, _tmpA, _tmpB, _procL, _procR, frames, SampleRate);
+                }
+
+                float wet = (bypassed || st.ProcessorType == "StereoWidth") ? (bypassed ? 0f : 1f) : st.WetDry;
+                float dry = 1f - wet;
+                float gain = bypassed ? 1f : st.GainLin;
+                float pan = bypassed ? 0f : st.Pan;
+                float panL = pan > 0f ? (1f - pan) : 1f;
+                float panR = pan < 0f ? (1f + pan) : 1f;
+                float width = bypassed ? 1f : st.StereoWidth;
+                bool dcOn = !bypassed && st.DcBlockEnabled;
+                bool swapOut = !bypassed && st.SwapOutputLR;
+                bool softClip = st.SoftClipEnabled;
+                float ceil = Math.Clamp(st.ClipCeilingLin, 0.25f, 1f);
+                bool isFinal = si == _stages.Length - 1;
+                float sOutPk = 0f;
+
+                for (int i = 0; i < frames; i++)
+                {
+                    float ol = (_tmpA[i] * dry + _procL[i] * wet) * gain;
+                    float orr = (_tmpB[i] * dry + _procR[i] * wet) * gain;
+                    if (width != 1f)
+                    {
+                        float mid = 0.5f * (ol + orr);
+                        float side = 0.5f * (ol - orr) * width;
+                        ol = mid + side;
+                        orr = mid - side;
+                    }
+                    if (dcOn)
+                    {
+                        float yL = ol - st.DcInL + 0.9985f * st.DcOutL;
+                        st.DcInL = ol; st.DcOutL = yL; ol = yL;
+                        float yR = orr - st.DcInR + 0.9985f * st.DcOutR;
+                        st.DcInR = orr; st.DcOutR = yR; orr = yR;
+                    }
+                    ol *= panL; orr *= panR;
+                    if (swapOut) { float t = ol; ol = orr; orr = t; }
+                    if (!float.IsFinite(ol)) ol = 0f;
+                    if (!float.IsFinite(orr)) orr = 0f;
+                    if (isFinal && softClip)
+                    {
+                        float invC = 1f / ceil;
+                        if (ol > ceil || ol < -ceil) ol = MathF.Tanh(ol * invC) * ceil;
+                        if (orr > ceil || orr < -ceil) orr = MathF.Tanh(orr * invC) * ceil;
+                    }
+                    float a = MathF.Max(MathF.Abs(ol), MathF.Abs(orr));
+                    if (a > sOutPk) sOutPk = a;
+                    _tmpA[i] = ol;
+                    _tmpB[i] = orr;
+                }
+                float prevOut = Volatile.Read(ref st.OutPeak);
+                Volatile.Write(ref st.OutPeak, sOutPk > prevOut ? sOutPk : prevOut * 0.85f);
+            }
+
+            // Output processed primary L/R pair (mono mirrors to single output, extra channels 3..N pass cleanly with gain/clip!)
+            Array.Copy(_tmpA, outs[0], frames);
+            if (outs.Length > 1) Array.Copy(_tmpB, outs[1], frames);
+            var tailSt = _stages[^1];
+            float tailGain = tailSt.Bypassed ? 1f : tailSt.GainLin;
+            bool tailClip = tailSt.SoftClipEnabled;
+            for (int c = 2; c < outs.Length; c++)
+            {
+                float[] dst = outs[c];
+                if (c < ins.Length)
+                {
+                    float[] src = ins[c];
+                    for (int i = 0; i < frames; i++)
+                    {
+                        float v = src[i] * tailGain;
+                        if (!float.IsFinite(v)) v = 0f;
+                        if (tailClip && (v > 1f || v < -1f)) v = MathF.Tanh(v);
+                        dst[i] = v;
+                    }
+                }
+                else
+                {
+                    Array.Clear(dst, 0, frames);
+                }
+            }
+        }
+
+        public void UpdateStageParams(PluginNodeConfig cfg)
+        {
+            var st = _stages.FirstOrDefault(s => string.Equals(s.NodeId, cfg.Id, StringComparison.OrdinalIgnoreCase));
+            st?.UpdateParams(cfg);
+        }
+
+        public (bool ok, string message) OpenStageEditor(string nodeId)
+        {
+            var st = _stages.FirstOrDefault(s => string.Equals(s.NodeId, nodeId, StringComparison.OrdinalIgnoreCase));
+            if (st == null) return (false, "Plugin stage not found in running ASIO chain.");
+            if (st.Vst2 != null)
+            {
+                return st.Vst2.OpenEditor(st.NodeName, state =>
+                {
+                    if (string.IsNullOrEmpty(state)) return;
+                    SettingsService.Update(s =>
+                    {
+                        var n = s.PluginNodes.FirstOrDefault(x => x.Id == st.NodeId);
+                        if (n != null) n.ChunkBase64 = state;
+                    });
+                });
+            }
+            if (st.Vst3 != null)
+                return st.Vst3.OpenEditor(st.NodeName);
+            return (false, "No VST2/VST3 plugin host loaded for this stage.");
+        }
+
+        public PluginRuntimeState GetStageSnapshot(string nodeId)
+        {
+            var st = _stages.FirstOrDefault(s => string.Equals(s.NodeId, nodeId, StringComparison.OrdinalIgnoreCase)) ?? _stages[0];
+            bool live = IsRunning;
+            return new PluginRuntimeState
+            {
+                IsRunning = live,
+                Status = !live
+                    ? (string.IsNullOrEmpty(_lastError) ? "STOPPED" : "ERROR")
+                    : (st.Bypassed ? "BYPASSED" : "RUNNING"),
+                Error = _lastError,
+                InputPeak = Volatile.Read(ref st.InPeak),
+                OutputPeak = Volatile.Read(ref st.OutPeak),
+                SampleRate = _asio?.SampleRate ?? 44100,
+                BufferFrames = _asio?.BufferFrames ?? 512,
+                LatencyMs = Math.Round(_asio?.LatencyMs ?? 0, 1),
+                CpuPct = Math.Round(_asio?.CpuPct ?? 0, 2),
+                Xruns = 0,
+                HasEditor = (st.Vst2?.HasEditor ?? false) || (st.Vst3?.HasEditor ?? false),
+                NumInputs = st.Vst2?.NumInputs ?? st.Vst3?.NumInputs ?? 2,
+                NumOutputs = st.Vst2?.NumOutputs ?? st.Vst3?.NumOutputs ?? 2,
+                NumParams = st.Vst2?.NumParams ?? 0,
+                EffectName = st.Vst2?.EffectName ?? st.Vst3?.EffectName ?? st.ProcessorType,
+                VendorName = st.Vst2?.VendorName ?? st.Vst3?.VendorName ?? "AudioRouteMap DSP",
+                ResolvedInputName = _inName,
+                ResolvedOutputName = _outName
+            };
+        }
+
+        private void DisposeStages()
+        {
+            foreach (var st in _stages)
+            {
+                st.Vst2?.StopProcessing();
+                st.Vst3?.StopProcessing();
+                if (st.Vst2 != null)
+                {
+                    try { st.Vst2.CloseEditorFromAnyThread(); st.SaveChunk(); } catch { }
+                }
+                st.Dispose();
+            }
+        }
+
+        public void Dispose()
+        {
+            _isRunning = false;
+            _asio?.Dispose();
+            _asio = null;
+            DisposeStages();
+        }
+    }
+
+    private sealed class PluginPipeline : IPluginPipeline
     {
         private readonly DspStage[] _stages;
         private readonly string _chainName;
@@ -506,6 +1123,8 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private readonly bool _inIsLoopback;
         private readonly string _outEpId;
         private readonly string _outName;
+        private readonly int _inChOffset;
+        private readonly int _outChOffset;
 
         // Telemetry (atomically written on audio thread)
         private volatile bool _isRunning;
@@ -565,6 +1184,14 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             _inIsLoopback = inIsLoopback;
             _outEpId = outEpId;
             _outName = outName;
+            _inChOffset = Math.Clamp(chain[0].InputChannelOffset, 0, 30);
+            _outChOffset = Math.Clamp(chain[^1].OutputChannelOffset, 0, 30);
+            if (_inChOffset == 0 && chain[0].InputSourceId.Contains(":in:", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(chain[0].InputSourceId.Split(':').Last(), out int parsedInCh))
+                _inChOffset = Math.Clamp(parsedInCh, 0, 30);
+            if (_outChOffset == 0 && chain[^1].OutputTargetId.Contains(":out:", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(chain[^1].OutputTargetId.Split(':').Last(), out int parsedOutCh))
+                _outChOffset = Math.Clamp(parsedOutCh, 0, 30);
         }
 
         public void UpdateStageParams(PluginNodeConfig cfg)
@@ -742,44 +1369,88 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                     }
                 }
 
-                // Allocate stereo float32 WAVEFORMATEX (18 bytes)
+                // Allocate stereo float32 WAVEFORMATEX (18 bytes) for Render (and non-loopback Capture attempt)
                 byte[] floatFmtBytes = BuildFloat32StereoFormat(targetSr);
                 IntPtr floatFmtPtr = Marshal.AllocHGlobal(floatFmtBytes.Length);
                 bool capUsesNativeFmt = false;
-                NativeFmtInfo capFmtInfo = new() { Channels = 2, BitsPerSample = 32, IsFloat = true };
+                bool renUsesNativeFmt = false;
+                NativeFmtInfo capFmtInfo = new() { Channels = 2, BitsPerSample = 32, IsFloat = true, SampleRate = targetSr };
+                NativeFmtInfo renFmtInfo = new() { Channels = 2, BitsPerSample = 32, IsFloat = true, SampleRate = targetSr };
                 try
                 {
                     Marshal.Copy(floatFmtBytes, 0, floatFmtPtr, floatFmtBytes.Length);
 
                     long bufferHns = 25 * HnsPerMs; // 25ms shared buffer — stable & responsive
-                    uint capFlags = WasapiConstants.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                                    WasapiConstants.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY |
-                                    (_inIsLoopback ? WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK : 0u);
-
-                    int hrCap = capClient.Initialize(AudioClientShareMode.Shared, capFlags, bufferHns, 0, floatFmtPtr, IntPtr.Zero);
-                    if (hrCap != 0)
+                    if (_inIsLoopback)
                     {
-                        // Fallback: native mix format + managed unpacker
+                        // Microsoft WASAPI rule: AUDCLNT_STREAMFLAGS_LOOPBACK MUST use the endpoint's native mix format
+                        // without AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM! (Mixing them fails or returns E_INVALIDARG/DEVICE_IN_USE.)
                         if (capClient.GetMixFormat(out capNativeFmtPtr) != 0 || capNativeFmtPtr == IntPtr.Zero)
-                            throw new InvalidOperationException($"WASAPI Capture Initialize failed on '{_inName}' (0x{hrCap:X8}).");
+                            throw new InvalidOperationException($"Failed to read native mix format for loopback on '{_inName}'.");
                         capFmtInfo = ParseWaveFormat(capNativeFmtPtr);
-                        uint fbFlags = _inIsLoopback ? WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK : 0u;
-                        hrCap = capClient.Initialize(AudioClientShareMode.Shared, fbFlags, bufferHns, 0, capNativeFmtPtr, IntPtr.Zero);
+                        int hrCap = capClient.Initialize(AudioClientShareMode.Shared, WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK, bufferHns, 0, capNativeFmtPtr, IntPtr.Zero);
                         if (hrCap != 0)
-                            throw new InvalidOperationException(ExplainWasapiError("Capture", _inName, hrCap));
+                            throw new InvalidOperationException(ExplainWasapiError("Loopback Capture", _inName, hrCap));
                         capUsesNativeFmt = true;
                     }
+                    else
+                    {
+                        bool needNativeCap = _inChOffset > 0;
+                        if (!needNativeCap)
+                        {
+                            uint capFlags = WasapiConstants.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                            WasapiConstants.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                            int hrCap = capClient.Initialize(AudioClientShareMode.Shared, capFlags, bufferHns, 0, floatFmtPtr, IntPtr.Zero);
+                            if (hrCap != 0)
+                            {
+                                Marshal.ReleaseComObject(capClient);
+                                capClient = null;
+                                if (inDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out var inObjRetry) != 0)
+                                    throw new InvalidOperationException($"Failed to re-activate IAudioClient on '{_inName}'.");
+                                capClient = (IAudioClient)inObjRetry;
+                                needNativeCap = true;
+                            }
+                        }
+                        if (needNativeCap)
+                        {
+                            if (capClient.GetMixFormat(out capNativeFmtPtr) != 0 || capNativeFmtPtr == IntPtr.Zero)
+                                throw new InvalidOperationException($"WASAPI Capture GetMixFormat failed on '{_inName}'.");
+                            capFmtInfo = ParseWaveFormat(capNativeFmtPtr);
+                            int hrCap = capClient.Initialize(AudioClientShareMode.Shared, 0u, bufferHns, 0, capNativeFmtPtr, IntPtr.Zero);
+                            if (hrCap != 0)
+                                throw new InvalidOperationException(ExplainWasapiError("Capture", _inName, hrCap));
+                            capUsesNativeFmt = true;
+                        }
+                    }
 
-                    uint renFlags = WasapiConstants.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                                    WasapiConstants.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-                    int hrRen = renClient.Initialize(AudioClientShareMode.Shared, renFlags, bufferHns, 0, floatFmtPtr, IntPtr.Zero);
-                    if (hrRen != 0)
-                        throw new InvalidOperationException(ExplainWasapiError("Render", _outName, hrRen));
+                    // If targeting a non-default channel pair (e.g. Ch 3-4 / 5-6 / 7-8 on 8ch/16ch devices), open native multi-channel mix format!
+                    if (_outChOffset > 0 && renMixFmtPtr != IntPtr.Zero)
+                    {
+                        renFmtInfo = ParseWaveFormat(renMixFmtPtr);
+                        if (renFmtInfo.Channels > _outChOffset && renFmtInfo.IsFloat && renFmtInfo.BitsPerSample == 32)
+                        {
+                            int hrRenNat = renClient.Initialize(AudioClientShareMode.Shared, 0u, bufferHns, 0, renMixFmtPtr, IntPtr.Zero);
+                            if (hrRenNat != 0)
+                                throw new InvalidOperationException(ExplainWasapiError("Render (multichannel)", _outName, hrRenNat));
+                            renUsesNativeFmt = true;
+                        }
+                    }
+                    if (!renUsesNativeFmt)
+                    {
+                        uint renFlags = WasapiConstants.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                        WasapiConstants.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                        int hrRen = renClient.Initialize(AudioClientShareMode.Shared, renFlags, bufferHns, 0, floatFmtPtr, IntPtr.Zero);
+                        if (hrRen != 0)
+                            throw new InvalidOperationException(ExplainWasapiError("Render", _outName, hrRen));
+                    }
                 }
                 finally
                 {
                     Marshal.FreeHGlobal(floatFmtPtr);
                 }
+                double baseResampleRatio = (capFmtInfo.SampleRate >= 8000 && targetSr >= 8000)
+                    ? (double)capFmtInfo.SampleRate / targetSr
+                    : 1.0;
 
                 var capGuid = WasapiConstants.IID_IAudioCaptureClient;
                 var renGuid = WasapiConstants.IID_IAudioRenderClient;
@@ -874,7 +1545,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                         _readPos = _writePos - targetFill;
                         Interlocked.Increment(ref _xruns);
                     }
-                    double driftRatio = 1.0 + Math.Clamp((available - targetFill) / (double)(targetFill * 4.0), -0.0015, 0.0015);
+                    double driftRatio = baseResampleRatio * (1.0 + Math.Clamp((available - targetFill) / (double)(targetFill * 4.0), -0.0015, 0.0015));
 
                     // 2. Render frames through VST2 / VST3 / Built-in DSP
                     if (renClient.GetCurrentPadding(out uint padding) == 0)
@@ -920,15 +1591,26 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                             for (int si = 0; si < _stages.Length; si++)
                             {
                                 var st = _stages[si];
+                                bool bypassed = st.Bypassed;
+                                float inTrim = bypassed ? 1f : st.InputTrimLin;
+                                bool swapIn = !bypassed && st.SwapInputLR;
+                                bool monoIn = !bypassed && st.MonoSumInput;
+                                float phL = (!bypassed && st.InvertPhaseL) ? -1f : 1f;
+                                float phR = (!bypassed && st.InvertPhaseR) ? -1f : 1f;
                                 double sInPk = 0;
                                 for (int i = 0; i < chunk; i++)
                                 {
-                                    float a = MathF.Max(MathF.Abs(inL[i]), MathF.Abs(inR[i]));
+                                    float l = inL[i] * inTrim;
+                                    float r = inR[i] * inTrim;
+                                    if (swapIn) { float t = l; l = r; r = t; }
+                                    if (monoIn) { float m = 0.5f * (l + r); l = m; r = m; }
+                                    l *= phL; r *= phR;
+                                    inL[i] = l; inR[i] = r;
+                                    float a = MathF.Max(MathF.Abs(l), MathF.Abs(r));
                                     if (a > sInPk) sInPk = a;
                                 }
                                 if (sInPk > st.SmoothedIn) st.SmoothedIn = sInPk;
 
-                                bool bypassed = st.Bypassed;
                                 if (bypassed)
                                 {
                                     Array.Copy(inL, procL, chunk);
@@ -950,13 +1632,21 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                                 }
                                 else
                                 {
-                                    ProcessBuiltinDsp(st, inL, inR, procL, procR, chunk);
+                                    ProcessBuiltinDspShared(st, inL, inR, procL, procR, chunk, targetSr);
                                 }
 
-                                // Per-stage Wet/Dry + Output Gain + NaN guard (feeds straight into next stage!)
+                                // Per-stage Wet/Dry + Output Gain + Pan + Swap + Optional Soft-Clip + NaN guard
                                 float wet = (bypassed || st.ProcessorType == "StereoWidth") ? (bypassed ? 0f : 1f) : st.WetDry;
                                 float dry = 1f - wet;
                                 float gain = bypassed ? 1f : st.GainLin;
+                                float pan = bypassed ? 0f : st.Pan;
+                                float panL = pan > 0f ? (1f - pan) : 1f;
+                                float panR = pan < 0f ? (1f + pan) : 1f;
+                                float width = bypassed ? 1f : st.StereoWidth;
+                                bool dcOn = !bypassed && st.DcBlockEnabled;
+                                bool swapOut = !bypassed && st.SwapOutputLR;
+                                bool softClip = st.SoftClipEnabled;
+                                float ceil = Math.Clamp(st.ClipCeilingLin, 0.25f, 1f);
                                 bool isFinal = si == _stages.Length - 1;
                                 double sOutPk = 0;
 
@@ -964,13 +1654,30 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                                 {
                                     float ol = (inL[i] * dry + procL[i] * wet) * gain;
                                     float orr = (inR[i] * dry + procR[i] * wet) * gain;
+                                    if (width != 1f)
+                                    {
+                                        float mid = 0.5f * (ol + orr);
+                                        float side = 0.5f * (ol - orr) * width;
+                                        ol = mid + side;
+                                        orr = mid - side;
+                                    }
+                                    if (dcOn)
+                                    {
+                                        float yL = ol - st.DcInL + 0.9985f * st.DcOutL;
+                                        st.DcInL = ol; st.DcOutL = yL; ol = yL;
+                                        float yR = orr - st.DcInR + 0.9985f * st.DcOutR;
+                                        st.DcInR = orr; st.DcOutR = yR; orr = yR;
+                                    }
+                                    ol *= panL; orr *= panR;
+                                    if (swapOut) { float t = ol; ol = orr; orr = t; }
 
                                     if (!float.IsFinite(ol)) ol = 0f;
                                     if (!float.IsFinite(orr)) orr = 0f;
-                                    if (isFinal)
+                                    if (isFinal && softClip)
                                     {
-                                        if (ol > 1.0f || ol < -1.0f) ol = MathF.Tanh(ol);
-                                        if (orr > 1.0f || orr < -1.0f) orr = MathF.Tanh(orr);
+                                        float invC = 1f / ceil;
+                                        if (ol > ceil || ol < -ceil) ol = MathF.Tanh(ol * invC) * ceil;
+                                        if (orr > ceil || orr < -ceil) orr = MathF.Tanh(orr * invC) * ceil;
                                     }
 
                                     float a = MathF.Max(MathF.Abs(ol), MathF.Abs(orr));
@@ -988,10 +1695,26 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                             try
                             {
                                 float* dst = (float*)outPtr;
-                                for (int i = 0; i < chunk; i++)
+                                if (renUsesNativeFmt)
                                 {
-                                    dst[i * 2] = inL[i];
-                                    dst[i * 2 + 1] = inR[i];
+                                    int outCh = Math.Max(2, renFmtInfo.Channels);
+                                    int cL = Math.Clamp(_outChOffset, 0, outCh - 1);
+                                    int cR = Math.Clamp(_outChOffset + 1, 0, outCh - 1);
+                                    for (int i = 0; i < chunk; i++)
+                                    {
+                                        int baseIdx = i * outCh;
+                                        for (int c = 0; c < outCh; c++) dst[baseIdx + c] = 0f;
+                                        dst[baseIdx + cL] = inL[i];
+                                        if (cR != cL) dst[baseIdx + cR] = inR[i];
+                                    }
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < chunk; i++)
+                                    {
+                                        dst[i * 2] = inL[i];
+                                        dst[i * 2 + 1] = inR[i];
+                                    }
                                 }
                             }
                             finally
@@ -1064,14 +1787,17 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private void UnpackNativeToRing(IntPtr dataPtr, int frames, NativeFmtInfo fmt, ref double peak)
         {
             int ch = Math.Max(1, fmt.Channels);
+            int bytesPerSample = Math.Max(1, fmt.BitsPerSample / 8);
+            int cL = Math.Clamp(_inChOffset, 0, ch - 1);
+            int cR = Math.Clamp(cL + 1 < ch ? cL + 1 : cL, 0, ch - 1);
             byte* basePtr = (byte*)dataPtr;
-            int blockAlign = fmt.BlockAlign > 0 ? fmt.BlockAlign : ch * (fmt.BitsPerSample / 8);
+            int blockAlign = fmt.BlockAlign > 0 ? fmt.BlockAlign : ch * bytesPerSample;
 
             for (int i = 0; i < frames; i++)
             {
                 byte* fPtr = basePtr + i * blockAlign;
-                float l = ReadSample(fPtr, fmt.BitsPerSample, fmt.IsFloat);
-                float r = ch >= 2 ? ReadSample(fPtr + (fmt.BitsPerSample / 8), fmt.BitsPerSample, fmt.IsFloat) : l;
+                float l = ReadSample(fPtr + cL * bytesPerSample, fmt.BitsPerSample, fmt.IsFloat);
+                float r = cR != cL ? ReadSample(fPtr + cR * bytesPerSample, fmt.BitsPerSample, fmt.IsFloat) : l;
                 float abs = MathF.Max(MathF.Abs(l), MathF.Abs(r));
                 if (abs > peak) peak = abs;
                 int wp = _writePos & RingMask;
@@ -1095,7 +1821,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             return 0f;
         }
 
-        private void ProcessBuiltinDsp(DspStage st, float[] inL, float[] inR, float[] outL, float[] outR, int frames)
+        internal static void ProcessBuiltinDspShared(DspStage st, float[] inL, float[] inR, float[] outL, float[] outR, int frames, int sr)
         {
             switch (st.ProcessorType)
             {
@@ -1168,7 +1894,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                 case "EQ":
                     {
                         // Cache low-shelf (+3 dB @ 120 Hz) + high-shelf (+1.5 dB @ 6 kHz) coefficients per sample rate
-                        int srInt = Math.Max(8000, _sampleRate);
+                        int srInt = Math.Max(8000, sr);
                         if (st.EqCachedSr != srInt)
                         {
                             ComputeLowShelf(120.0, 3.0, srInt, out st.Lb0, out st.Lb1, out st.Lb2, out st.La1, out st.La2);
@@ -1259,6 +1985,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private struct NativeFmtInfo
         {
             public int Channels;
+            public int SampleRate;
             public int BlockAlign;
             public int BitsPerSample;
             public bool IsFloat;
@@ -1268,6 +1995,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         {
             ushort tag = (ushort)Marshal.ReadInt16(ptr, 0);
             ushort ch = (ushort)Marshal.ReadInt16(ptr, 2);
+            int sr = Marshal.ReadInt32(ptr, 4);
             ushort align = (ushort)Marshal.ReadInt16(ptr, 12);
             ushort bits = (ushort)Marshal.ReadInt16(ptr, 14);
             bool isFloat = tag == WasapiConstants.WAVE_FORMAT_IEEE_FLOAT;
@@ -1278,7 +2006,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                 var sub = new Guid(guidBytes);
                 isFloat = sub == WasapiConstants.KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
             }
-            return new NativeFmtInfo { Channels = ch, BlockAlign = align, BitsPerSample = bits, IsFloat = isFloat };
+            return new NativeFmtInfo { Channels = ch, SampleRate = sr, BlockAlign = align, BitsPerSample = bits, IsFloat = isFloat };
         }
 
         private static string ExplainWasapiError(string role, string devName, int hr)

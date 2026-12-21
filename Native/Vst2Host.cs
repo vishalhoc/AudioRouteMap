@@ -175,6 +175,10 @@ internal sealed unsafe class Vst2Host : IDisposable
     private volatile bool _isDisposed;
     private volatile bool _isProcessing;
 
+    public string LastEditorError { get; private set; } = "";
+    public IntPtr EditorHandle => _editorForm != null && !_editorForm.IsDisposed ? _editorForm.Handle : IntPtr.Zero;
+    public IntPtr EffEditOpenResult { get; private set; }
+    public string EditorRectInfo { get; private set; } = "";
     private Forms.Form? _editorForm;
     private Forms.Timer? _editorIdleTimer;
     private Action<string?>? _onStateSaved;
@@ -209,6 +213,13 @@ internal sealed unsafe class Vst2Host : IDisposable
 
     public bool Load(int sampleRate, int blockSize, out string error)
     {
+        if (!VstUiThread.IsOnHostThread)
+        {
+            string errOut = "";
+            bool okOut = VstUiThread.Invoke(() => Load(sampleRate, blockSize, out errOut));
+            error = errOut;
+            return okOut;
+        }
         error = "";
         if (!File.Exists(PluginPath))
         {
@@ -473,103 +484,97 @@ internal sealed unsafe class Vst2Host : IDisposable
 
         _onStateSaved = onStateSaved;
 
-        if (_editorForm != null && !_editorForm.IsDisposed)
-        {
-            _editorForm.WindowState = Forms.FormWindowState.Normal;
-            _editorForm.Activate();
-            _editorForm.BringToFront();
-            return (true, $"Brought {EffectName} editor to front.");
-        }
-
         try
         {
-            int width = 760;
-            int height = 460;
-            lock (_dispatchLock)
+            return VstUiThread.Invoke<(bool ok, string message)>(() =>
             {
-                IntPtr rectPtr = IntPtr.Zero;
-                Dispatch(EffEditGetRect, 0, IntPtr.Zero, new IntPtr(&rectPtr), 0f);
-                if (rectPtr != IntPtr.Zero)
+                if (_isDisposed || _effectPtr == IntPtr.Zero)
+                    return (false, "Plugin engine is not loaded.");
+
+                var existing = _editorForm;
+                if (existing != null && !existing.IsDisposed)
                 {
-                    var rect = Marshal.PtrToStructure<ERect>(rectPtr);
-                    int rw = rect.Right - rect.Left;
-                    int rh = rect.Bottom - rect.Top;
-                    if (rw >= 120 && rw <= 3840) width = rw;
-                    if (rh >= 80 && rh <= 2160) height = rh;
+                    existing.WindowState = Forms.FormWindowState.Normal;
+                    existing.Activate();
+                    existing.BringToFront();
+                    return (true, $"Brought {EffectName} editor to front.");
                 }
-            }
 
-            var form = new Forms.Form
-            {
-                Text = $"{title} — AudioRouteMap VST2 Live",
-                AutoScaleMode = Forms.AutoScaleMode.None,
-                FormBorderStyle = Forms.FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                StartPosition = Forms.FormStartPosition.CenterScreen,
-                ClientSize = new Drawing.Size(width, height),
-                BackColor = Drawing.Color.FromArgb(14, 18, 28)
-            };
-
-            try
-            {
-                var res = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/app.ico"));
-                if (res?.Stream != null) form.Icon = new Drawing.Icon(res.Stream);
-            }
-            catch { }
-
-            form.Load += (_, _) =>
-            {
-                try
+                int width = 760;
+                int height = 460;
+                lock (_dispatchLock)
                 {
-                    lock (_dispatchLock)
+                    IntPtr rectPtr = IntPtr.Zero;
+                    Dispatch(EffEditGetRect, 0, IntPtr.Zero, new IntPtr(&rectPtr), 0f);
+                    if (rectPtr != IntPtr.Zero)
+                    {
+                        var rect = Marshal.PtrToStructure<ERect>(rectPtr);
+                        int rw = rect.Right - rect.Left;
+                        int rh = rect.Bottom - rect.Top;
+                        if (rw >= 120 && rw <= 3840) width = rw;
+                        if (rh >= 80 && rh <= 2160) height = rh;
+                    }
+                }
+
+                var form = new Forms.Form
+                {
+                    Text = $"{title} — AudioRouteMap VST2 Live",
+                    AutoScaleMode = Forms.AutoScaleMode.None,
+                    FormBorderStyle = Forms.FormBorderStyle.FixedDialog,
+                    MaximizeBox = false,
+                    StartPosition = Forms.FormStartPosition.CenterScreen,
+                    ClientSize = new Drawing.Size(width, height),
+                    BackColor = Drawing.Color.FromArgb(14, 18, 28)
+                };
+
+                _editorForm = form;
+                form.Show();
+
+                // Now that form.Handle exists on the SAME STA host thread as VSTPluginMain, open native editor!
+                lock (_dispatchLock)
+                {
+                    if (!_isDisposed && _effectPtr != IntPtr.Zero && !form.IsDisposed)
+                        EffEditOpenResult = Dispatch(EffEditOpen, 0, IntPtr.Zero, form.Handle, 0f);
+
+                    IntPtr rectPtr = IntPtr.Zero;
+                    Dispatch(EffEditGetRect, 0, IntPtr.Zero, new IntPtr(&rectPtr), 0f);
+                    if (rectPtr != IntPtr.Zero)
+                    {
+                        var rect = Marshal.PtrToStructure<ERect>(rectPtr);
+                        int rw = rect.Right - rect.Left;
+                        int rh = rect.Bottom - rect.Top;
+                        EditorRectInfo = $"{rw}x{rh} (L={rect.Left},T={rect.Top},R={rect.Right},B={rect.Bottom})";
+                        if (rw >= 120 && rw <= 3840 && rh >= 80 && rh <= 2160 && !form.IsDisposed)
+                            form.ClientSize = new Drawing.Size(rw, rh);
+                    }
+                }
+
+                form.Activate();
+                form.BringToFront();
+
+                _editorIdleTimer = new Forms.Timer { Interval = 50 };
+                _editorIdleTimer.Tick += (_, _) =>
+                {
+                    if (_isDisposed || form.IsDisposed || !form.Visible || form.WindowState == Forms.FormWindowState.Minimized) return;
+                    if (!Monitor.TryEnter(_dispatchLock)) return;
+                    try
                     {
                         if (!_isDisposed && _effectPtr != IntPtr.Zero)
-                            Dispatch(EffEditOpen, 0, IntPtr.Zero, form.Handle, 0f);
-
-                        // Re-query rect in case plugin resized on open
-                        IntPtr rectPtr = IntPtr.Zero;
-                        Dispatch(EffEditGetRect, 0, IntPtr.Zero, new IntPtr(&rectPtr), 0f);
-                        if (rectPtr != IntPtr.Zero)
-                        {
-                            var rect = Marshal.PtrToStructure<ERect>(rectPtr);
-                            int rw = rect.Right - rect.Left;
-                            int rh = rect.Bottom - rect.Top;
-                            if (rw >= 120 && rw <= 3840 && rh >= 80 && rh <= 2160)
-                                form.ClientSize = new Drawing.Size(rw, rh);
-                        }
+                            Dispatch(EffEditIdle, 0, IntPtr.Zero, IntPtr.Zero, 0f);
                     }
+                    catch { }
+                    finally { Monitor.Exit(_dispatchLock); }
+                };
+                _editorIdleTimer.Start();
 
-                    _editorIdleTimer = new Forms.Timer { Interval = 33 };
-                    _editorIdleTimer.Tick += (_, _) =>
-                    {
-                        if (_isDisposed || form.IsDisposed) return;
-                        try
-                        {
-                            lock (_dispatchLock)
-                            {
-                                if (!_isDisposed && _effectPtr != IntPtr.Zero)
-                                    Dispatch(EffEditIdle, 0, IntPtr.Zero, IntPtr.Zero, 0f);
-                            }
-                        }
-                        catch { }
-                    };
-                    _editorIdleTimer.Start();
-                }
-                catch { }
-            };
-
-            form.FormClosing += (_, _) =>
-            {
-                CloseEditorInternal(saveState: true);
-            };
-
-            _editorForm = form;
-            form.Show();
-            return (true, $"Opened native VST2 editor for {EffectName}.");
+                form.FormClosing += (_, _) => CloseEditorInternal(saveState: true);
+                return (true, $"Opened native VST2 editor for {EffectName}.");
+            });
         }
         catch (Exception ex)
         {
-            CloseEditorInternal(saveState: false);
+            LastEditorError = ex.ToString();
+            try { VstUiThread.Invoke(() => CloseEditorInternal(saveState: false)); } catch { }
             return (false, $"Failed to open plugin editor: {ex.Message}");
         }
     }
@@ -605,23 +610,21 @@ internal sealed unsafe class Vst2Host : IDisposable
 
     public void CloseEditorFromAnyThread()
     {
-        var form = _editorForm;
-        if (form == null) return;
         try
         {
-            if (form.InvokeRequired)
+            VstUiThread.Invoke(() =>
             {
-                form.Invoke(() =>
+                var form = _editorForm;
+                if (form != null && !form.IsDisposed)
+                {
+                    try { form.Close(); } catch { }
+                    try { form.Dispose(); } catch { }
+                }
+                else
                 {
                     CloseEditorInternal(saveState: true);
-                    if (!form.IsDisposed) form.Dispose();
-                });
-            }
-            else
-            {
-                CloseEditorInternal(saveState: true);
-                if (!form.IsDisposed) form.Dispose();
-            }
+                }
+            });
         }
         catch { }
     }
@@ -759,28 +762,46 @@ internal sealed unsafe class Vst2Host : IDisposable
     {
         if (_isDisposed) return;
         _isProcessing = false;
-        CloseEditorFromAnyThread();
         _isDisposed = true;
 
-        lock (_dispatchLock)
+        try
         {
-            try
+            VstUiThread.Invoke(() =>
             {
-                if (_dispatcher != null && _effectPtr != IntPtr.Zero)
+                var form = _editorForm;
+                if (form != null && !form.IsDisposed)
                 {
-                    Dispatch(EffStopProcess, 0, IntPtr.Zero, IntPtr.Zero, 0f);
-                    Dispatch(EffMainsChanged, 0, IntPtr.Zero, IntPtr.Zero, 0f);
-                    Dispatch(EffClose, 0, IntPtr.Zero, IntPtr.Zero, 0f);
+                    try { form.Close(); } catch { }
+                    try { form.Dispose(); } catch { }
                 }
-            }
-            catch { }
-            _dispatcher = null;
-            _processReplacing = null;
-            _setParameter = null;
-            _getParameter = null;
-            _effect = null;
-            _effectPtr = IntPtr.Zero;
+                CloseEditorInternal(saveState: false);
+
+                lock (_dispatchLock)
+                {
+                    try
+                    {
+                        if (_dispatcher != null && _effectPtr != IntPtr.Zero)
+                        {
+                            Dispatch(EffStopProcess, 0, IntPtr.Zero, IntPtr.Zero, 0f);
+                            Dispatch(EffMainsChanged, 0, IntPtr.Zero, IntPtr.Zero, 0f);
+                            Dispatch(EffClose, 0, IntPtr.Zero, IntPtr.Zero, 0f);
+                        }
+                    }
+                    catch { }
+                    _dispatcher = null;
+                    _processReplacing = null;
+                    _setParameter = null;
+                    _getParameter = null;
+                    _effect = null;
+                    _effectPtr = IntPtr.Zero;
+                }
+
+                // Keep JUCE VST2 DLLs mapped during process lifetime to avoid 0xc0000409 __fastfail in ntdll
+                // when background worker threads / timers inside the plugin finish unwinding after EffClose.
+                _hModule = IntPtr.Zero;
+            });
         }
+        catch { }
 
         if (_inPtrArray != IntPtr.Zero) { Marshal.FreeHGlobal(_inPtrArray); _inPtrArray = IntPtr.Zero; }
         if (_outPtrArray != IntPtr.Zero) { Marshal.FreeHGlobal(_outPtrArray); _outPtrArray = IntPtr.Zero; }
@@ -798,14 +819,6 @@ internal sealed unsafe class Vst2Host : IDisposable
 
         if (_timeInfoPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_timeInfoPtr); _timeInfoPtr = IntPtr.Zero; }
         if (_pluginDirPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_pluginDirPtr); _pluginDirPtr = IntPtr.Zero; }
-
-        if (_hModule != IntPtr.Zero)
-        {
-            // Note: keep DLL unload safe; some VST2 plugins hold worker threads briefly
-            try { FreeLibrary(_hModule); } catch { }
-            _hModule = IntPtr.Zero;
-        }
-
         _hostCallback = null;
     }
 }

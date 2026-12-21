@@ -416,6 +416,7 @@ public sealed class AudioSessionInfo
     public int ProcessId { get; set; }
     public string ProcessName { get; set; } = "";
     public string ExePath { get; set; } = "";
+    public string IconDataUrl { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public string SessionIdentifier { get; set; } = "";
     public string SessionInstanceIdentifier { get; set; } = "";
@@ -504,6 +505,16 @@ public sealed class AsioDriverInfo
     public string DllPath { get; set; } = "";
     public string FileVersion { get; set; } = "";
     public string CompanyName { get; set; } = "";
+    public string Bitness { get; set; } = ""; // x64 | x86 | x64+x86
+    public bool DriverExists { get; set; }
+    public int InputChannels { get; set; }
+    public int OutputChannels { get; set; }
+    public double SampleRate { get; set; }
+    public int BufferSize { get; set; }
+    public string MappedEndpointId { get; set; } = "";
+    public string MappedCaptureEndpointId { get; set; } = "";
+    public List<string> InputChannelNames { get; set; } = new();
+    public List<string> OutputChannelNames { get; set; } = new();
     public List<string> RelatedEndpointIds { get; set; } = new();
     public List<string> RelatedKernelDeviceIds { get; set; } = new();
 }

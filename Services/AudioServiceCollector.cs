@@ -1,4 +1,8 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using AudioRouteMap.Models;
 using AudioRouteMap.Native;
@@ -200,6 +204,39 @@ internal sealed class AudioServiceCollector
 
 internal static class ProcessInspector
 {
+    private static readonly ConcurrentDictionary<string, string> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static string TryGetAppIconDataUrl(string exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return "";
+        if (_iconCache.TryGetValue(exePath, out var cached)) return cached;
+        string url = "";
+        try
+        {
+            if (File.Exists(exePath))
+            {
+                using var ico = Icon.ExtractAssociatedIcon(exePath);
+                if (ico != null)
+                {
+                    using var bmp = ico.ToBitmap();
+                    using var resized = new Bitmap(20, 20);
+                    using (var g = Graphics.FromImage(resized))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        g.DrawImage(bmp, 0, 0, 20, 20);
+                    }
+                    using var ms = new MemoryStream();
+                    resized.Save(ms, ImageFormat.Png);
+                    url = "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+                }
+            }
+        }
+        catch { url = ""; }
+        _iconCache[exePath] = url;
+        return url;
+    }
+
     public static string TryGetExePath(int pid)
     {
         if (pid <= 4) return "";

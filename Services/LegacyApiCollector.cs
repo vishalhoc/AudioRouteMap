@@ -231,11 +231,18 @@ internal sealed class LegacyApiCollector
     private static List<AsioDriverInfo> CollectAsioDrivers(List<AudioEndpointInfo> endpoints, List<KernelDeviceInfo> kernelDevices)
     {
         var list = new List<AsioDriverInfo>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var byKey = new Dictionary<string, AsioDriverInfo>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (string subPath in new[] { @"SOFTWARE\ASIO", @"SOFTWARE\WOW6432Node\ASIO" })
+        (RegistryKey hive, string subPath, string bitLabel)[] roots =
+        [
+            (Registry.LocalMachine, @"SOFTWARE\ASIO", "x64"),
+            (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\ASIO", "x86"),
+            (Registry.CurrentUser, @"SOFTWARE\ASIO", "x64")
+        ];
+
+        foreach (var (hive, subPath, bitLabel) in roots)
         {
-            using var asioRoot = Registry.LocalMachine.OpenSubKey(subPath);
+            using var asioRoot = hive.OpenSubKey(subPath);
             if (asioRoot == null) continue;
 
             foreach (string name in asioRoot.GetSubKeyNames())
@@ -244,13 +251,25 @@ internal sealed class LegacyApiCollector
                 if (drvKey == null) continue;
 
                 string clsid = NormalizeGuid(drvKey.GetValue("CLSID")?.ToString() ?? "");
-                if (!seen.Add(name + "|" + clsid)) continue;
+                string key = name + "|" + clsid;
+                if (byKey.TryGetValue(key, out var existing))
+                {
+                    if (!existing.Bitness.Contains(bitLabel, StringComparison.OrdinalIgnoreCase))
+                        existing.Bitness = string.IsNullOrEmpty(existing.Bitness) ? bitLabel : $"{existing.Bitness}+{bitLabel}";
+                    if (string.IsNullOrEmpty(existing.DllPath))
+                    {
+                        existing.DllPath = ResolveAsioDll(clsid);
+                        existing.DriverExists = !string.IsNullOrWhiteSpace(existing.DllPath) && File.Exists(existing.DllPath);
+                    }
+                    continue;
+                }
 
                 string desc = drvKey.GetValue("Description")?.ToString() ?? name;
                 string dllPath = ResolveAsioDll(clsid);
+                bool exists = !string.IsNullOrWhiteSpace(dllPath) && File.Exists(dllPath);
                 string fileVer = "";
                 string company = "";
-                if (!string.IsNullOrWhiteSpace(dllPath) && File.Exists(dllPath))
+                if (exists)
                 {
                     try
                     {
@@ -261,27 +280,95 @@ internal sealed class LegacyApiCollector
                     catch { }
                 }
 
-                // Dynamically correlate ASIO driver to kernel devices / endpoints by shared vendor/product tokens in name/company/dll
                 var relatedKernel = new List<string>();
                 var relatedEndpoints = new List<string>();
-                string[] tokens = (name + " " + desc).Split([' ', '-', '_', '(', ')'], StringSplitOptions.RemoveEmptyEntries)
-                    .Where(t => t.Length >= 4 && !t.Equals("Virtual", StringComparison.OrdinalIgnoreCase) && !t.Equals("ASIO", StringComparison.OrdinalIgnoreCase) && !t.Equals("Audio", StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
+                string mappedEp = "";
+                string mappedCapEp = "";
+                string lowerName = (name + " " + desc).ToLowerInvariant();
+                bool isVmAsio = lowerName.Contains("voicemeeter");
 
-                foreach (var kd in kernelDevices)
+                if (isVmAsio)
                 {
-                    string hay = $"{kd.FriendlyName} {kd.Manufacturer} {kd.DriverBinaryPath}";
-                    if (tokens.Any(t => hay.Contains(t, StringComparison.OrdinalIgnoreCase)))
-                        relatedKernel.Add(kd.InstanceId);
+                    // Accurate per-driver Voicemeeter ASIO mapping (Render Output strip + Capture Input bus B1/B2/B3!)
+                    foreach (var kd in kernelDevices)
+                    {
+                        if (kd.FriendlyName.Contains("Voicemeeter", StringComparison.OrdinalIgnoreCase) ||
+                            kd.DriverBinaryPath.Contains("voicemeeter", StringComparison.OrdinalIgnoreCase))
+                            relatedKernel.Add(kd.InstanceId);
+                    }
+
+                    var vmEps = endpoints.Where(e => e.State == "Active" &&
+                        (e.FriendlyName.Contains("Voicemeeter", StringComparison.OrdinalIgnoreCase) ||
+                         e.InterfaceName.Contains("Voicemeeter", StringComparison.OrdinalIgnoreCase))).ToList();
+
+                    if (lowerName.Contains("insert"))
+                    {
+                        // Insert ASIO taps internal pre/post strip FX inserts — no single Windows endpoint
+                        relatedEndpoints.AddRange(vmEps.Select(e => e.Id));
+                    }
+                    else if (lowerName.Contains("aux"))
+                    {
+                        var auxEps = vmEps.Where(e => e.FriendlyName.Contains("AUX", StringComparison.OrdinalIgnoreCase) ||
+                                                      e.FriendlyName.Contains("Out B2", StringComparison.OrdinalIgnoreCase)).ToList();
+                        relatedEndpoints.AddRange(auxEps.Select(e => e.Id));
+                        mappedEp = auxEps.FirstOrDefault(e => e.DataFlow == "Render")?.Id ?? "";
+                        mappedCapEp = auxEps.FirstOrDefault(e => e.DataFlow == "Capture" && e.FriendlyName.Contains("Out B2", StringComparison.OrdinalIgnoreCase))?.Id ?? "";
+                    }
+                    else if (lowerName.Contains("vaio3"))
+                    {
+                        var v3Eps = vmEps.Where(e => e.FriendlyName.Contains("VAIO3", StringComparison.OrdinalIgnoreCase) ||
+                                                     e.FriendlyName.Contains("Out B3", StringComparison.OrdinalIgnoreCase)).ToList();
+                        relatedEndpoints.AddRange(v3Eps.Select(e => e.Id));
+                        mappedEp = v3Eps.FirstOrDefault(e => e.DataFlow == "Render")?.Id ?? "";
+                        mappedCapEp = v3Eps.FirstOrDefault(e => e.DataFlow == "Capture" && e.FriendlyName.Contains("Out B3", StringComparison.OrdinalIgnoreCase))?.Id ?? "";
+                    }
+                    else
+                    {
+                        var mainEps = vmEps.Where(e =>
+                            e.FriendlyName.Contains("Voicemeeter Input", StringComparison.OrdinalIgnoreCase) ||
+                            e.FriendlyName.Contains("Voicemeeter Out B1", StringComparison.OrdinalIgnoreCase) ||
+                            e.FriendlyName.Contains("Voicemeeter Output", StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (mainEps.Count == 0)
+                            mainEps = vmEps.Where(e => !e.FriendlyName.Contains("AUX", StringComparison.OrdinalIgnoreCase) && !e.FriendlyName.Contains("VAIO3", StringComparison.OrdinalIgnoreCase)).ToList();
+                        relatedEndpoints.AddRange(mainEps.Select(e => e.Id));
+                        mappedEp = mainEps.FirstOrDefault(e => e.DataFlow == "Render")?.Id ?? "";
+                        mappedCapEp = mainEps.FirstOrDefault(e => e.DataFlow == "Capture")?.Id ?? "";
+                    }
+                }
+                else
+                {
+                    // Dynamic correlation for hardware & third-party ASIO drivers (Focusrite, Realtek, ASIO4ALL, FlexASIO, etc.)
+                    string[] tokens = (name + " " + desc + " " + company).Split([' ', '-', '_', '(', ')', ',', '.'], StringSplitOptions.RemoveEmptyEntries)
+                        .Where(t => t.Length >= 4 && !t.Equals("Virtual", StringComparison.OrdinalIgnoreCase) &&
+                                    !t.Equals("ASIO", StringComparison.OrdinalIgnoreCase) &&
+                                    !t.Equals("Audio", StringComparison.OrdinalIgnoreCase) &&
+                                    !t.Equals("Software", StringComparison.OrdinalIgnoreCase) &&
+                                    !t.Equals("Driver", StringComparison.OrdinalIgnoreCase))
+                        .ToArray();
+
+                    foreach (var kd in kernelDevices)
+                    {
+                        string hay = $"{kd.FriendlyName} {kd.Manufacturer} {kd.DriverBinaryPath}";
+                        if (tokens.Any(t => hay.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                            relatedKernel.Add(kd.InstanceId);
+                    }
+
+                    foreach (var ep in endpoints.Where(e => e.State == "Active"))
+                    {
+                        if (tokens.Any(t => ep.FriendlyName.Contains(t, StringComparison.OrdinalIgnoreCase) ||
+                                            ep.InterfaceName.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                            relatedEndpoints.Add(ep.Id);
+                    }
+                    mappedEp = endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Render" && relatedEndpoints.Contains(e.Id))?.Id
+                        ?? relatedEndpoints.FirstOrDefault() ?? "";
                 }
 
-                foreach (var ep in endpoints.Where(e => e.State == "Active"))
-                {
-                    if (tokens.Any(t => ep.FriendlyName.Contains(t, StringComparison.OrdinalIgnoreCase)))
-                        relatedEndpoints.Add(ep.Id);
-                }
+                // Probe real IASIO COM interface (cached once per driver — zero audio stream start, zero glitch)
+                AsioDriverProbeResult? probe = null;
+                if (exists && !string.IsNullOrWhiteSpace(clsid))
+                    probe = AsioChannelProbe.ProbeCached(clsid);
 
-                list.Add(new AsioDriverInfo
+                var info = new AsioDriverInfo
                 {
                     Name = name,
                     Clsid = clsid,
@@ -289,12 +376,24 @@ internal sealed class LegacyApiCollector
                     DllPath = dllPath,
                     FileVersion = fileVer,
                     CompanyName = company,
-                    RelatedKernelDeviceIds = relatedKernel,
-                    RelatedEndpointIds = relatedEndpoints
-                });
+                    Bitness = bitLabel,
+                    DriverExists = exists,
+                    InputChannels = probe?.InputChannels ?? 0,
+                    OutputChannels = probe?.OutputChannels ?? 0,
+                    SampleRate = probe?.SampleRate ?? 0,
+                    BufferSize = probe?.PreferredBuffer ?? 0,
+                    MappedEndpointId = mappedEp,
+                    MappedCaptureEndpointId = mappedCapEp,
+                    InputChannelNames = probe?.Channels.Where(c => c.IsInput).Select(c => c.Name).ToList() ?? new(),
+                    OutputChannelNames = probe?.Channels.Where(c => !c.IsInput).Select(c => c.Name).ToList() ?? new(),
+                    RelatedKernelDeviceIds = relatedKernel.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    RelatedEndpointIds = relatedEndpoints.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                };
+                byKey[key] = info;
+                list.Add(info);
             }
         }
-        return list;
+        return list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private static string ResolveAsioDll(string clsid)

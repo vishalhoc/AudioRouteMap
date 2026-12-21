@@ -22,6 +22,7 @@ internal sealed unsafe class Vst3Host : IDisposable
     private static readonly Guid IID_IAudioProcessor = new("42043F99-B7DA-453C-A569-E79D9AAEC33D");
     private static readonly Guid IID_IEditController = new("DCD7BBE3-7742-448D-A874-AACC979C759E");
     private static readonly Guid IID_IHostApplication = new("58E595CC-DB2D-4969-8B6A-AF8C36A664E5");
+    private static readonly Guid IID_IConnectionPoint = new("70A4156F-6E6E-4026-9891-48BFAA60D8D1");
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate bool InitDllDelegate();
@@ -86,7 +87,13 @@ internal sealed unsafe class Vst3Host : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate uint GetLatencySamplesFn(IntPtr self);
 
-    // IEditController / IPlugView
+    // IEditController / IPlugView / IConnectionPoint
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ConnectFn(IntPtr self, IntPtr other);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int SetComponentHandlerFn(IntPtr self, IntPtr handler);
+
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate IntPtr CreateViewFn(IntPtr self, byte* name);
 
@@ -179,6 +186,17 @@ internal sealed unsafe class Vst3Host : IDisposable
     private IntPtr _controller;
     private bool _controllerIsSeparate;
     private IntPtr _view;
+    public string LastEditorError { get; private set; } = "";
+    public int LastAttachHr { get; private set; } = -1;
+    public IntPtr EditorHandle => _editorForm != null && !_editorForm.IsDisposed ? _editorForm.Handle : IntPtr.Zero;
+    private int _hrCtrlInit = -1;
+    private int _hrConn = -1;
+    public string ControllerDebugInfo => $"ctrl=0x{_controller:X} sep={_controllerIsSeparate} initHr=0x{_hrCtrlInit:X8} connHr=0x{_hrConn:X8} params={GetParamCountSafe()}";
+    private int GetParamCountSafe()
+    {
+        if (_controller == IntPtr.Zero) return -1;
+        try { return GetVtbl<CountClassesFn>(_controller, 8)(_controller); } catch { return -2; }
+    }
     private Forms.Form? _editorForm;
 
     // Minimal COM IHostApplication object allocated unmanaged + rooted delegates
@@ -272,6 +290,13 @@ internal sealed unsafe class Vst3Host : IDisposable
 
     public bool Load(int sampleRate, int blockSize, out string error)
     {
+        if (!VstUiThread.IsOnHostThread)
+        {
+            string errOut = "";
+            bool okOut = VstUiThread.Invoke(() => Load(sampleRate, blockSize, out errOut));
+            error = errOut;
+            return okOut;
+        }
         error = "";
         if (!File.Exists(PluginPath))
         {
@@ -391,10 +416,33 @@ internal sealed unsafe class Vst3Host : IDisposable
                             if (createInst(_factory, pCtrlCid, pIid, out _controller) == 0 && _controller != IntPtr.Zero)
                             {
                                 _controllerIsSeparate = true;
-                                GetVtbl<InitializeFn>(_controller, 3)(_controller, _hostObj);
+                                _hrCtrlInit = GetVtbl<InitializeFn>(_controller, 3)(_controller, _hostObj);
                             }
                         }
                     }
+                }
+                else
+                {
+                    _hrCtrlInit = 0; // Same COM object as IComponent (already initialized)
+                }
+            }
+
+            // Connect IConnectionPoint both ways if separate (standard VST3 handshake required by JUCE / ChowDSP / Denise Audio!)
+            if (_controller != IntPtr.Zero && _controllerIsSeparate)
+            {
+                byte[] iidCp = IID_IConnectionPoint.ToByteArray();
+                IntPtr cpComp = IntPtr.Zero, cpCtrl = IntPtr.Zero;
+                fixed (byte* pCp = iidCp)
+                {
+                    if (GetVtbl<QueryInterfaceFn>(_component, 0)(_component, pCp, out cpComp) == 0 &&
+                        GetVtbl<QueryInterfaceFn>(_controller, 0)(_controller, pCp, out cpCtrl) == 0 &&
+                        cpComp != IntPtr.Zero && cpCtrl != IntPtr.Zero)
+                    {
+                        _hrConn = GetVtbl<ConnectFn>(cpComp, 3)(cpComp, cpCtrl);
+                        GetVtbl<ConnectFn>(cpCtrl, 3)(cpCtrl, cpComp);
+                    }
+                    if (cpComp != IntPtr.Zero) try { GetVtbl<ReleaseFn>(cpComp, 2)(cpComp); } catch { }
+                    if (cpCtrl != IntPtr.Zero) try { GetVtbl<ReleaseFn>(cpCtrl, 2)(cpCtrl); } catch { }
                 }
             }
 
@@ -487,22 +535,31 @@ internal sealed unsafe class Vst3Host : IDisposable
         if (_isDisposed || _controller == IntPtr.Zero)
             return (false, "VST3 plugin does not expose an IEditController GUI.");
 
-        if (_editorForm != null && !_editorForm.IsDisposed)
-        {
-            _editorForm.WindowState = Forms.FormWindowState.Normal;
-            _editorForm.Activate();
-            return (true, $"Brought {EffectName} VST3 editor to front.");
-        }
-
         try
         {
-            byte[] viewName = Encoding.ASCII.GetBytes("editor\0");
-            byte[] hwndType = Encoding.ASCII.GetBytes("HWND\0");
-            fixed (byte* pName = viewName, pType = hwndType)
+            return VstUiThread.Invoke<(bool ok, string message)>(() =>
             {
-                _view = GetVtbl<CreateViewFn>(_controller, 17)(_controller, pName);
-                if (_view == IntPtr.Zero)
+                if (_isDisposed || _controller == IntPtr.Zero)
+                    return (false, "VST3 plugin is not loaded.");
+
+                var existing = _editorForm;
+                if (existing != null && !existing.IsDisposed)
+                {
+                    existing.WindowState = Forms.FormWindowState.Normal;
+                    existing.Activate();
+                    existing.BringToFront();
+                    return (true, $"Brought {EffectName} VST3 editor to front.");
+                }
+
+                byte[] viewName = Encoding.ASCII.GetBytes("editor\0");
+                IntPtr createdView = IntPtr.Zero;
+                fixed (byte* pName = viewName)
+                {
+                    createdView = GetVtbl<CreateViewFn>(_controller, 17)(_controller, pName);
+                }
+                if (createdView == IntPtr.Zero)
                     return (false, $"{EffectName} returned null IPlugView.");
+                _view = createdView;
 
                 int w = 780, h = 480;
                 ViewRect rect = new();
@@ -524,28 +581,26 @@ internal sealed unsafe class Vst3Host : IDisposable
                     ClientSize = new Drawing.Size(w, h),
                     BackColor = Drawing.Color.FromArgb(14, 18, 28)
                 };
-                form.Load += (_, _) =>
-                {
-                    try
-                    {
-                        byte[] hType = Encoding.ASCII.GetBytes("HWND\0");
-                        fixed (byte* ph = hType)
-                        {
-                            if (_view != IntPtr.Zero)
-                                GetVtbl<AttachedFn>(_view, 4)(_view, form.Handle, ph);
-                        }
-                    }
-                    catch { }
-                };
-                form.FormClosing += (_, _) => CloseEditorInternal();
                 _editorForm = form;
                 form.Show();
+
+                byte[] hType = Encoding.ASCII.GetBytes("HWND\0");
+                fixed (byte* ph = hType)
+                {
+                    if (_view != IntPtr.Zero && !form.IsDisposed)
+                        LastAttachHr = GetVtbl<AttachedFn>(_view, 4)(_view, form.Handle, ph);
+                }
+
+                form.Activate();
+                form.BringToFront();
+                form.FormClosing += (_, _) => CloseEditorInternal();
                 return (true, $"Opened native VST3 editor for {EffectName}.");
-            }
+            });
         }
         catch (Exception ex)
         {
-            CloseEditorInternal();
+            LastEditorError = ex.ToString();
+            try { VstUiThread.Invoke(CloseEditorInternal); } catch { }
             return (false, $"Failed to open VST3 editor: {ex.Message}");
         }
     }
@@ -573,28 +628,41 @@ internal sealed unsafe class Vst3Host : IDisposable
         _isProcessing = false;
         _isDisposed = true;
 
-        try { if (_editorForm != null && !_editorForm.IsDisposed) _editorForm.Close(); } catch { }
-        CloseEditorInternal();
-
-        lock (_lock)
+        try
         {
-            try { if (_processor != IntPtr.Zero) GetVtbl<SetProcessingFn>(_processor, 8)(_processor, 0); } catch { }
-            try { if (_component != IntPtr.Zero) GetVtbl<SetActiveFn>(_component, 11)(_component, 0); } catch { }
-            try
+            VstUiThread.Invoke(() =>
             {
-                if (_controller != IntPtr.Zero)
+                var form = _editorForm;
+                if (form != null && !form.IsDisposed)
                 {
-                    if (_controllerIsSeparate) GetVtbl<TerminateFn>(_controller, 4)(_controller);
-                    GetVtbl<ReleaseFn>(_controller, 2)(_controller);
-                    _controller = IntPtr.Zero;
+                    try { form.Close(); } catch { }
+                    try { form.Dispose(); } catch { }
                 }
-            }
-            catch { }
-            try { if (_processor != IntPtr.Zero) { GetVtbl<ReleaseFn>(_processor, 2)(_processor); _processor = IntPtr.Zero; } } catch { }
-            try { if (_component != IntPtr.Zero) { GetVtbl<TerminateFn>(_component, 4)(_component); GetVtbl<ReleaseFn>(_component, 2)(_component); _component = IntPtr.Zero; } } catch { }
-            try { if (_factory != IntPtr.Zero) { GetVtbl<ReleaseFn>(_factory, 2)(_factory); _factory = IntPtr.Zero; } } catch { }
-            try { _exitDll?.Invoke(); } catch { }
+                CloseEditorInternal();
+
+                lock (_lock)
+                {
+                    try { if (_processor != IntPtr.Zero) GetVtbl<SetProcessingFn>(_processor, 8)(_processor, 0); } catch { }
+                    try { if (_component != IntPtr.Zero) GetVtbl<SetActiveFn>(_component, 11)(_component, 0); } catch { }
+                    try
+                    {
+                        if (_controller != IntPtr.Zero)
+                        {
+                            if (_controllerIsSeparate) GetVtbl<TerminateFn>(_controller, 4)(_controller);
+                            GetVtbl<ReleaseFn>(_controller, 2)(_controller);
+                            _controller = IntPtr.Zero;
+                        }
+                    }
+                    catch { }
+                    try { if (_processor != IntPtr.Zero) { GetVtbl<ReleaseFn>(_processor, 2)(_processor); _processor = IntPtr.Zero; } } catch { }
+                    try { if (_component != IntPtr.Zero) { GetVtbl<TerminateFn>(_component, 4)(_component); GetVtbl<ReleaseFn>(_component, 2)(_component); _component = IntPtr.Zero; } } catch { }
+                    try { if (_factory != IntPtr.Zero) { GetVtbl<ReleaseFn>(_factory, 2)(_factory); _factory = IntPtr.Zero; } } catch { }
+                }
+                // Keep VST3 DLLs mapped for process lifetime (avoids 0xc0000409 __fastfail in ntdll from plugin background threads)
+                _hModule = IntPtr.Zero;
+            });
         }
+        catch { }
 
         if (_inChPtrs != IntPtr.Zero) { Marshal.FreeHGlobal(_inChPtrs); _inChPtrs = IntPtr.Zero; }
         if (_outChPtrs != IntPtr.Zero) { Marshal.FreeHGlobal(_outChPtrs); _outChPtrs = IntPtr.Zero; }
@@ -602,7 +670,6 @@ internal sealed unsafe class Vst3Host : IDisposable
         if (_outBusBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_outBusBuf); _outBusBuf = IntPtr.Zero; }
         if (_hostObj != IntPtr.Zero) { Marshal.FreeHGlobal(_hostObj); _hostObj = IntPtr.Zero; }
         if (_hostVtbl != IntPtr.Zero) { Marshal.FreeHGlobal(_hostVtbl); _hostVtbl = IntPtr.Zero; }
-        if (_hModule != IntPtr.Zero) { try { FreeLibrary(_hModule); } catch { } _hModule = IntPtr.Zero; }
         _processFn = null;
     }
 }

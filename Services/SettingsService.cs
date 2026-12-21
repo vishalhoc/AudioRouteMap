@@ -14,11 +14,29 @@ public sealed class PluginNodeConfig
     public bool Enabled { get; set; } = true;
     public bool Bypassed { get; set; }
     public float GainDb { get; set; }
+    public float InputTrimDb { get; set; }
+    public float Pan { get; set; } // -1.0 = full Left, 0.0 = center, +1.0 = full Right
     public float WetDry { get; set; } = 1.0f;
     public float ThresholdDb { get; set; } = -12f;
     public float Ratio { get; set; } = 4f;
-    public string InputSourceId { get; set; } = "";  // e.g. ep:{id} | plugin:{id} | vm:{pid}:{bus}
-    public string OutputTargetId { get; set; } = ""; // e.g. ep:{id} | plugin:{id} | vm:{pid}:{bus}
+    public bool SwapInputLR { get; set; }
+    public bool SwapOutputLR { get; set; }
+    public bool MonoSumInput { get; set; }
+    public bool InvertPhaseL { get; set; }
+    public bool InvertPhaseR { get; set; }
+    public bool DcBlockEnabled { get; set; }
+    public float StereoWidth { get; set; } = 1.0f; // 0 = mono, 1 = normal, 2 = ultra-wide
+    public bool SoftClipEnabled { get; set; } = true;
+    public float ClipCeilingDb { get; set; } = 0f; // -6..0 dBFS configurable ceiling
+    public int PreferredBufferFrames { get; set; } // 0 = driver default, else 64..2048
+    public string InputSourceId { get; set; } = "";  // e.g. ep:{id} | plugin:{id} | vm:{pid}:{bus} | asio:{name}:in:{ch}
+    public string OutputTargetId { get; set; } = ""; // e.g. ep:{id} | plugin:{id} | vm:{pid}:{bus} | asio:{name}:out:{ch}
+    public int InputChannelOffset { get; set; }      // 0-based channel offset
+    public int OutputChannelOffset { get; set; }     // 0-based channel offset
+    public int InputChannels { get; set; } = 2;      // Active input channel count (1..8)
+    public int OutputChannels { get; set; } = 2;     // Active output channel count (1..8)
+    public List<int> InputChannelMap { get; set; } = new();  // Explicit per-slot source channel indices
+    public List<int> OutputChannelMap { get; set; } = new(); // Explicit per-slot output channel indices
     public string ChunkBase64 { get; set; } = "";    // Saved VST2 opaque chunk / param snapshot
     public bool AutoStartEngine { get; set; }
     public Dictionary<string, float> Parameters { get; set; } = new();
@@ -39,6 +57,9 @@ public sealed class AppSettings
     public bool ShowRouterBridges { get; set; }
     public string FlowFilter { get; set; } = "all";
     public int PollIntervalMs { get; set; } = 1500;
+    public List<string> PinnedNodeIds { get; set; } = new();
+    public List<string> HiddenNodeIds { get; set; } = new();
+    public Dictionary<string, int> NodeOrder { get; set; } = new();
 
     // Tray Mixer preferences
     public bool TrayActiveOnly { get; set; } = true;

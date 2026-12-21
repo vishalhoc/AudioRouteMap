@@ -478,7 +478,8 @@ internal sealed class AudioGraphBuilder
                     ["Channels"] = wo.Channels.ToString(),
                     ["Formats"] = wo.FormatsSummary,
                     ["Support"] = wo.SupportSummary,
-                    ["Version"] = wo.DriverVersion
+                    ["Version"] = wo.DriverVersion,
+                    ["MappedEndpointId"] = wo.MappedEndpointId
                 }
             });
             if (!string.IsNullOrEmpty(wo.MappedEndpointId))
@@ -500,7 +501,8 @@ internal sealed class AudioGraphBuilder
                 Badge = "MME",
                 State = ResolveMappedState(wi.MappedEndpointId),
                 RefType = "WaveIn",
-                RefId = wi.DeviceId.ToString()
+                RefId = wi.DeviceId.ToString(),
+                Metrics = new Dictionary<string, string> { ["MappedEndpointId"] = wi.MappedEndpointId }
             });
             if (!string.IsNullOrEmpty(wi.MappedEndpointId))
                 AddEdge($"ep:{wi.MappedEndpointId}", mmeId, "Capture", "WASAPI→winmm", false, false, "EndpointToApi");
@@ -521,7 +523,8 @@ internal sealed class AudioGraphBuilder
                 Badge = "DSOUND",
                 State = string.IsNullOrEmpty(ds.MappedEndpointId) ? "Active" : ResolveMappedState(ds.MappedEndpointId),
                 RefType = "DirectSound",
-                RefId = ds.Guid
+                RefId = ds.Guid,
+                Metrics = new Dictionary<string, string> { ["MappedEndpointId"] = ds.MappedEndpointId }
             });
             if (!string.IsNullOrEmpty(ds.MappedEndpointId))
                 AddEdge(dsId, $"ep:{ds.MappedEndpointId}", "Render", "dsound→WASAPI", false, false, "ApiToEndpoint");
@@ -542,7 +545,8 @@ internal sealed class AudioGraphBuilder
                 Badge = "DSOUND",
                 State = string.IsNullOrEmpty(ds.MappedEndpointId) ? "Active" : ResolveMappedState(ds.MappedEndpointId),
                 RefType = "DirectSound",
-                RefId = ds.Guid
+                RefId = ds.Guid,
+                Metrics = new Dictionary<string, string> { ["MappedEndpointId"] = ds.MappedEndpointId }
             });
             if (!string.IsNullOrEmpty(ds.MappedEndpointId))
                 AddEdge($"ep:{ds.MappedEndpointId}", dsId, "Capture", "WASAPI→dsound", false, false, "EndpointToApi");
@@ -552,6 +556,14 @@ internal sealed class AudioGraphBuilder
         {
             string asioId = $"asio:{asio.Name}";
             string asioDll = System.IO.Path.GetFileName(asio.DllPath);
+            bool exists = asio.DriverExists || (!string.IsNullOrEmpty(asio.DllPath) && System.IO.File.Exists(asio.DllPath));
+            // Honest ASIO activity: Windows provides no API to detect whether an ASIO client currently holds an open IASIO stream,
+            // and Voicemeeter merely running does NOT mean audio is flowing through its virtual ASIO driver.
+            const bool activeAsio = false;
+            string bitTag = string.IsNullOrEmpty(asio.Bitness) ? "" : $" {asio.Bitness}";
+            string chSummary = (asio.InputChannels > 0 || asio.OutputChannels > 0)
+                ? $"{asio.InputChannels}in/{asio.OutputChannels}out{(asio.SampleRate > 0 ? $" · {asio.SampleRate / 1000.0:0.#}kHz" : "")}{(asio.BufferSize > 0 ? $" · {asio.BufferSize}f" : "")}"
+                : (string.IsNullOrEmpty(asio.FileVersion) ? asioDll : $"{asioDll} · v{asio.FileVersion}");
             AddOrGetNode(new GraphNode
             {
                 Id = asioId,
@@ -560,21 +572,34 @@ internal sealed class AudioGraphBuilder
                 Category = "ASIO",
                 Flow = "Bidirectional",
                 Title = asio.Name,
-                Subtitle = string.IsNullOrEmpty(asio.FileVersion) ? asioDll : $"{asioDll} · v{asio.FileVersion}",
-                Badge = "ASIO",
-                State = (!string.IsNullOrEmpty(asio.DllPath) && System.IO.File.Exists(asio.DllPath)) ? "Active" : "NotPresent",
+                Subtitle = chSummary,
+                Badge = exists ? $"ASIO{bitTag}" : "MISSING",
+                State = exists ? "Active" : "NotPresent",
+                IsActiveSignal = activeAsio,
                 RefType = "Asio",
                 RefId = asio.Name,
                 Metrics = new Dictionary<string, string>
                 {
                     ["CLSID"] = asio.Clsid,
                     ["DLL"] = asioDll,
+                    ["Bitness"] = asio.Bitness,
                     ["Company"] = asio.CompanyName,
                     ["Version"] = asio.FileVersion,
+                    ["Channels"] = $"{asio.InputChannels} In / {asio.OutputChannels} Out",
+                    ["SampleRate"] = asio.SampleRate > 0 ? $"{asio.SampleRate:0} Hz" : "",
+                    ["Buffer"] = asio.BufferSize > 0 ? $"{asio.BufferSize} smp" : "",
+                    ["MappedEndpointId"] = asio.MappedEndpointId,
+                    ["MappedCaptureEndpointId"] = asio.MappedCaptureEndpointId,
+                    ["InChannels"] = string.Join("|", asio.InputChannelNames),
+                    ["OutChannels"] = string.Join("|", asio.OutputChannelNames),
                     ["RelatedEndpoints"] = asio.RelatedEndpointIds.Count.ToString(),
                     ["RelatedDrivers"] = asio.RelatedKernelDeviceIds.Count.ToString()
                 }
             });
+            if (!string.IsNullOrEmpty(asio.MappedEndpointId) && nodesById.ContainsKey($"ep:{asio.MappedEndpointId}"))
+                AddEdge(asioId, $"ep:{asio.MappedEndpointId}", "Render", "ASIO Out → Virtual Strip", false, false, "ApiToEndpoint");
+            if (!string.IsNullOrEmpty(asio.MappedCaptureEndpointId) && nodesById.ContainsKey($"ep:{asio.MappedCaptureEndpointId}"))
+                AddEdge($"ep:{asio.MappedCaptureEndpointId}", asioId, "Capture", "Bus → ASIO In", false, false, "EndpointToApi");
             foreach (string kdId in asio.RelatedKernelDeviceIds)
                 AddEdge(asioId, $"drv:{kdId}", "Bidirectional", "ASIO Direct", false, false, "AsioToDriver");
         }
@@ -638,6 +663,9 @@ internal sealed class AudioGraphBuilder
             string peakMetric = singleUnmeteredSource
                 ? $"{FormatDbfs(effectivePeak)} (via endpoint meter; per-session meter reported 0ch)"
                 : FormatDbfs(sess.PeakLevel);
+
+            if (string.IsNullOrEmpty(sess.IconDataUrl) && !isSys && !string.IsNullOrEmpty(sess.ExePath))
+                sess.IconDataUrl = ProcessInspector.TryGetAppIconDataUrl(sess.ExePath);
 
             AddOrGetNode(new GraphNode
             {
@@ -1084,16 +1112,34 @@ internal sealed class AudioGraphBuilder
                 bool inLive = engineRunning && rt!.InputPeak > LiveSignalThreshold;
                 bool outLive = engineRunning && !isBypassed && rt!.OutputPeak > LiveSignalThreshold;
 
-                if (!string.IsNullOrWhiteSpace(p.InputSourceId) && nodesById.ContainsKey(p.InputSourceId))
+                static string ResolveGraphNodeId(string rawId, Dictionary<string, GraphNode> map)
                 {
-                    string inLbl = engineRunning ? (isBypassed ? "Bypass In" : "Live In") : "Patched (Stopped)";
-                    AddEdge(p.InputSourceId, pid, "Bidirectional", inLbl, engineRunning, inLive, "PluginIn");
+                    if (string.IsNullOrWhiteSpace(rawId)) return "";
+                    if (map.ContainsKey(rawId)) return rawId;
+                    if (rawId.StartsWith("asio:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int inIdx = rawId.LastIndexOf(":in:", StringComparison.OrdinalIgnoreCase);
+                        int outIdx = rawId.LastIndexOf(":out:", StringComparison.OrdinalIgnoreCase);
+                        string baseId = inIdx > 0 ? rawId[..inIdx] : (outIdx > 0 ? rawId[..outIdx] : rawId);
+                        if (map.ContainsKey(baseId)) return baseId;
+                    }
+                    return "";
                 }
 
-                if (!string.IsNullOrWhiteSpace(p.OutputTargetId) && nodesById.ContainsKey(p.OutputTargetId))
+                string inChTag = $"Ch {p.InputChannelOffset + 1}-{p.InputChannelOffset + 2}";
+                string outChTag = $"Ch {p.OutputChannelOffset + 1}-{p.OutputChannelOffset + 2}";
+                string srcGraphId = ResolveGraphNodeId(p.InputSourceId, nodesById);
+                if (!string.IsNullOrEmpty(srcGraphId))
                 {
-                    string outLbl = engineRunning ? (isBypassed ? "Bypass Out" : "Live DSP Out") : "Patched (Stopped)";
-                    AddEdge(pid, p.OutputTargetId, "Bidirectional", outLbl, engineRunning, outLive, "PluginOut");
+                    string inLbl = engineRunning ? (isBypassed ? $"Bypass In ({inChTag})" : $"Live In ({inChTag})") : $"Patched ({inChTag})";
+                    AddEdge(srcGraphId, pid, "Bidirectional", inLbl, engineRunning, inLive, "PluginIn");
+                }
+
+                string dstGraphId = ResolveGraphNodeId(p.OutputTargetId, nodesById);
+                if (!string.IsNullOrEmpty(dstGraphId))
+                {
+                    string outLbl = engineRunning ? (isBypassed ? $"Bypass Out ({outChTag})" : $"Live DSP Out ({outChTag})") : $"Patched ({outChTag})";
+                    AddEdge(pid, dstGraphId, "Bidirectional", outLbl, engineRunning, outLive, "PluginOut");
                 }
             }
         }

@@ -257,17 +257,86 @@ internal static class VstPluginService
             var existing = s.PluginNodes.FirstOrDefault(n => n.Id == patch.Id);
             if (existing == null) return;
             found = true;
-            wiringChanged = !string.Equals(existing.InputSourceId, patch.InputSourceId ?? "", StringComparison.OrdinalIgnoreCase) ||
-                            !string.Equals(existing.OutputTargetId, patch.OutputTargetId ?? "", StringComparison.OrdinalIgnoreCase);
+            string oldIn = existing.InputSourceId ?? "";
+            string oldOut = existing.OutputTargetId ?? "";
+            string newIn = patch.InputSourceId ?? "";
+            string newOut = patch.OutputTargetId ?? "";
+            static bool SameIntList(List<int>? a, List<int>? b)
+            {
+                int na = a?.Count ?? 0;
+                int nb = b?.Count ?? 0;
+                if (na != nb) return false;
+                for (int i = 0; i < na; i++)
+                    if (a![i] != b![i]) return false;
+                return true;
+            }
+            int newInCh = Math.Clamp(patch.InputChannels > 0 ? patch.InputChannels : 2, 1, 8);
+            int newOutCh = Math.Clamp(patch.OutputChannels > 0 ? patch.OutputChannels : 2, 1, 8);
+            int newBuf = patch.PreferredBufferFrames > 0 ? Math.Clamp(patch.PreferredBufferFrames, 32, 4096) : 0;
+            wiringChanged = !string.Equals(oldIn, newIn, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(oldOut, newOut, StringComparison.OrdinalIgnoreCase) ||
+                            existing.InputChannelOffset != patch.InputChannelOffset ||
+                            existing.OutputChannelOffset != patch.OutputChannelOffset ||
+                            existing.InputChannels != newInCh ||
+                            existing.OutputChannels != newOutCh ||
+                            existing.PreferredBufferFrames != newBuf ||
+                            !SameIntList(existing.InputChannelMap, patch.InputChannelMap) ||
+                            !SameIntList(existing.OutputChannelMap, patch.OutputChannelMap);
             if (!string.IsNullOrWhiteSpace(patch.Name)) existing.Name = patch.Name.Trim();
             existing.Enabled = patch.Enabled;
             existing.Bypassed = patch.Bypassed;
             existing.GainDb = Math.Clamp(patch.GainDb, -60f, 24f);
+            existing.InputTrimDb = Math.Clamp(patch.InputTrimDb, -24f, 24f);
+            existing.Pan = Math.Clamp(patch.Pan, -1f, 1f);
             existing.WetDry = Math.Clamp(patch.WetDry, 0f, 1f);
             existing.ThresholdDb = Math.Clamp(patch.ThresholdDb, -60f, 0f);
             existing.Ratio = Math.Clamp(patch.Ratio, 1f, 20f);
-            existing.InputSourceId = patch.InputSourceId ?? "";
-            existing.OutputTargetId = patch.OutputTargetId ?? "";
+            existing.SwapInputLR = patch.SwapInputLR;
+            existing.SwapOutputLR = patch.SwapOutputLR;
+            existing.MonoSumInput = patch.MonoSumInput;
+            existing.InvertPhaseL = patch.InvertPhaseL;
+            existing.InvertPhaseR = patch.InvertPhaseR;
+            existing.DcBlockEnabled = patch.DcBlockEnabled;
+            existing.StereoWidth = Math.Clamp(patch.StereoWidth > 0f || patch.StereoWidth == 0f ? patch.StereoWidth : 1f, 0f, 2f);
+            existing.SoftClipEnabled = patch.SoftClipEnabled;
+            existing.ClipCeilingDb = Math.Clamp(patch.ClipCeilingDb, -12f, 0f);
+            existing.AutoStartEngine = patch.AutoStartEngine;
+            existing.PreferredBufferFrames = newBuf;
+            existing.InputSourceId = newIn;
+            existing.OutputTargetId = newOut;
+            existing.InputChannelOffset = Math.Clamp(patch.InputChannelOffset, 0, 126);
+            existing.OutputChannelOffset = Math.Clamp(patch.OutputChannelOffset, 0, 126);
+            existing.InputChannels = newInCh;
+            existing.OutputChannels = newOutCh;
+            existing.InputChannelMap = (patch.InputChannelMap ?? new List<int>()).Take(8).Select(c => Math.Clamp(c, 0, 126)).ToList();
+            existing.OutputChannelMap = (patch.OutputChannelMap ?? new List<int>()).Take(8).Select(c => Math.Clamp(c, 0, 126)).ToList();
+
+            // Keep serial plugin-to-plugin chain links cleanly synchronized in both directions
+            if (wiringChanged)
+            {
+                if (oldIn.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase) && !string.Equals(oldIn, newIn, StringComparison.OrdinalIgnoreCase))
+                {
+                    var prevOld = s.PluginNodes.FirstOrDefault(n => string.Equals($"plugin:{n.Id}", oldIn, StringComparison.OrdinalIgnoreCase));
+                    if (prevOld != null && string.Equals(prevOld.OutputTargetId, selfGraphId, StringComparison.OrdinalIgnoreCase))
+                        prevOld.OutputTargetId = "";
+                }
+                if (oldOut.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase) && !string.Equals(oldOut, newOut, StringComparison.OrdinalIgnoreCase))
+                {
+                    var nextOld = s.PluginNodes.FirstOrDefault(n => string.Equals($"plugin:{n.Id}", oldOut, StringComparison.OrdinalIgnoreCase));
+                    if (nextOld != null && string.Equals(nextOld.InputSourceId, selfGraphId, StringComparison.OrdinalIgnoreCase))
+                        nextOld.InputSourceId = "";
+                }
+                if (newIn.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var prevNew = s.PluginNodes.FirstOrDefault(n => string.Equals($"plugin:{n.Id}", newIn, StringComparison.OrdinalIgnoreCase));
+                    if (prevNew != null) prevNew.OutputTargetId = selfGraphId;
+                }
+                if (newOut.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nextNew = s.PluginNodes.FirstOrDefault(n => string.Equals($"plugin:{n.Id}", newOut, StringComparison.OrdinalIgnoreCase));
+                    if (nextNew != null) nextNew.InputSourceId = selfGraphId;
+                }
+            }
             updatedCopy = existing;
         });
 

@@ -123,6 +123,7 @@ internal sealed class AudioSnapshotCoordinator
             snapshot.CollectionDurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
 
             _lastFullSnapshot = snapshot;
+            VstAudioEngine.Instance.UpdateSnapshot(snapshot);
             return snapshot;
         }
     }
@@ -163,6 +164,7 @@ internal sealed class AudioSnapshotCoordinator
             sw.Stop();
             next.CollectionDurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
             _lastFullSnapshot = next;
+            VstAudioEngine.Instance.UpdateSnapshot(next);
             return next;
         }
     }

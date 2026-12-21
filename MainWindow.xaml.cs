@@ -41,6 +41,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _coordinator = coordinator;
         _config = config;
+        VstAudioEngine.Instance.SetSnapshotProvider(() => _coordinator.CollectFullSnapshot());
         _toggleTrayMixer = toggleTrayMixer;
 
         SourceInitialized += OnSourceInitialized;
@@ -53,7 +54,7 @@ public partial class MainWindow : Window
         };
         _pollTimer.Tick += async (_, _) =>
         {
-            if (_autoRefresh && _webReady && WindowState != WindowState.Minimized)
+            if (_autoRefresh && _webReady && IsVisible && WindowState != WindowState.Minimized)
             {
                 _pollCounter++;
                 await RefreshAndPushAsync(full: (_pollCounter % 20 == 0));
@@ -110,7 +111,7 @@ public partial class MainWindow : Window
                         {
                             Dispatcher.BeginInvoke(async () =>
                             {
-                                if (_webReady && WindowState != WindowState.Minimized)
+                                if (_webReady && IsVisible && WindowState != WindowState.Minimized)
                                     await RefreshAndPushAsync(full: needsFull, clearCaches: needsFull);
                             });
                         });
@@ -391,18 +392,46 @@ public partial class MainWindow : Window
                     }
                 case "updatePluginNode":
                     {
+                        var inMap = new List<int>();
+                        if (root.TryGetProperty("inputChannelMap", out var imEl) && imEl.ValueKind == JsonValueKind.Array)
+                            foreach (var item in imEl.EnumerateArray())
+                                if (item.TryGetInt32(out int v)) inMap.Add(v);
+                        var outMap = new List<int>();
+                        if (root.TryGetProperty("outputChannelMap", out var omEl) && omEl.ValueKind == JsonValueKind.Array)
+                            foreach (var item in omEl.EnumerateArray())
+                                if (item.TryGetInt32(out int v)) outMap.Add(v);
+
                         var patch = new PluginNodeConfig
                         {
                             Id = GetStr(root, "id"),
                             Name = GetStr(root, "name"),
                             Enabled = GetOptBool(root, "enabled") ?? true,
                             Bypassed = GetOptBool(root, "bypassed") ?? false,
+                            InputTrimDb = GetOptFiniteFloat(root, "inputTrimDb") ?? 0f,
                             GainDb = GetOptFiniteFloat(root, "gainDb") ?? 0f,
+                            Pan = GetOptFiniteFloat(root, "pan") ?? 0f,
+                            StereoWidth = GetOptFiniteFloat(root, "stereoWidth") ?? 1f,
                             WetDry = GetOptFiniteFloat(root, "wetDry") ?? 1f,
                             ThresholdDb = GetOptFiniteFloat(root, "thresholdDb") ?? -12f,
                             Ratio = GetOptFiniteFloat(root, "ratio") ?? 4f,
+                            SwapInputLR = GetOptBool(root, "swapInputLR") ?? false,
+                            SwapOutputLR = GetOptBool(root, "swapOutputLR") ?? false,
+                            MonoSumInput = GetOptBool(root, "monoSumInput") ?? false,
+                            InvertPhaseL = GetOptBool(root, "invertPhaseL") ?? false,
+                            InvertPhaseR = GetOptBool(root, "invertPhaseR") ?? false,
+                            DcBlockEnabled = GetOptBool(root, "dcBlockEnabled") ?? false,
+                            SoftClipEnabled = GetOptBool(root, "softClipEnabled") ?? true,
+                            ClipCeilingDb = GetOptFiniteFloat(root, "clipCeilingDb") ?? 0f,
+                            AutoStartEngine = GetOptBool(root, "autoStartEngine") ?? false,
+                            PreferredBufferFrames = Math.Max(0, GetInt(root, "preferredBufferFrames")),
                             InputSourceId = GetStr(root, "inputSourceId"),
-                            OutputTargetId = GetStr(root, "outputTargetId")
+                            OutputTargetId = GetStr(root, "outputTargetId"),
+                            InputChannelOffset = Math.Max(0, GetInt(root, "inputChannelOffset")),
+                            OutputChannelOffset = Math.Max(0, GetInt(root, "outputChannelOffset")),
+                            InputChannels = Math.Clamp(GetInt(root, "inputChannels") > 0 ? GetInt(root, "inputChannels") : 2, 1, 8),
+                            OutputChannels = Math.Clamp(GetInt(root, "outputChannels") > 0 ? GetInt(root, "outputChannels") : 2, 1, 8),
+                            InputChannelMap = inMap,
+                            OutputChannelMap = outMap
                         };
                         actionRes = await Task.Run(() => VstPluginService.UpdateNode(patch));
                         break;
@@ -450,7 +479,7 @@ public partial class MainWindow : Window
                         if (!startChk.ok)
                             actionRes = startChk;
                         else
-                            actionRes = Dispatcher.Invoke(() => VstAudioEngine.Instance.OpenPluginEditor(id));
+                            actionRes = await Task.Run(() => VstAudioEngine.Instance.OpenPluginEditor(id));
                         break;
                     }
                 case "setSessionChannelBalance":
@@ -526,6 +555,50 @@ public partial class MainWindow : Window
                             return;
                         break;
                     }
+                case "openUrl":
+                    {
+                        string url = GetStr(root, "url");
+                        if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try
+                            {
+                                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                                {
+                                    FileName = url,
+                                    UseShellExecute = true
+                                });
+                            }
+                            catch { }
+                        }
+                        return;
+                    }
+                case "checkForUpdate":
+                    {
+                        var uRes = await UpdateService.CheckForUpdateAsync();
+                        string uJson = JsonSerializer.Serialize(new { type = "updateInfo", data = uRes }, _jsonOptions);
+                        if (_webReady && WebView.CoreWebView2 != null)
+                            WebView.CoreWebView2.PostWebMessageAsJson(uJson);
+                        return;
+                    }
+                case "installUpdate":
+                    {
+                        string assetUrl = GetStr(root, "assetUrl");
+                        var inst = await UpdateService.DownloadAndLaunchUpdaterAsync(assetUrl);
+                        string iJson = JsonSerializer.Serialize(new { type = "actionResult", ok = inst.ok, message = inst.message }, _jsonOptions);
+                        if (_webReady && WebView.CoreWebView2 != null)
+                            WebView.CoreWebView2.PostWebMessageAsJson(iJson);
+                        if (inst.ok)
+                        {
+                            await Task.Delay(500);
+                            Dispatcher.Invoke(() =>
+                            {
+                                VstAudioEngine.Instance.StopAll();
+                                VoicemeeterClient.Instance.Dispose();
+                                Application.Current.Shutdown(0);
+                            });
+                        }
+                        return;
+                    }
                 case "saveSettings":
                     if (root.TryGetProperty("data", out var sd))
                     {
@@ -547,6 +620,20 @@ public partial class MainWindow : Window
                             {
                                 s.PollIntervalMs = Math.Clamp(ms, 500, 10000);
                                 _pollTimer.Interval = TimeSpan.FromMilliseconds(s.PollIntervalMs);
+                            }
+                            if (sd.TryGetProperty("pinnedNodeIds", out var pnArr) && pnArr.ValueKind == JsonValueKind.Array)
+                                s.PinnedNodeIds = pnArr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(300).ToList();
+                            if (sd.TryGetProperty("hiddenNodeIds", out var hnArr) && hnArr.ValueKind == JsonValueKind.Array)
+                                s.HiddenNodeIds = hnArr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(300).ToList();
+                            if (sd.TryGetProperty("nodeOrder", out var noObj) && noObj.ValueKind == JsonValueKind.Object)
+                            {
+                                var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var prop in noObj.EnumerateObject())
+                                {
+                                    if (prop.Value.TryGetInt32(out int ord) && map.Count < 500)
+                                        map[prop.Name] = ord;
+                                }
+                                s.NodeOrder = map;
                             }
                         });
                     }
@@ -697,7 +784,9 @@ public partial class MainWindow : Window
         {
             type = "settings",
             data = SettingsService.Current,
-            path = SettingsService.SettingsFilePath
+            path = SettingsService.SettingsFilePath,
+            appVersion = UpdateService.GetCurrentVersionString(),
+            appFlavor = UpdateService.IsSelfContained() ? "Self-Contained" : "Framework-Dependent"
         }, _jsonOptions);
         WebView.CoreWebView2.PostWebMessageAsJson(json);
     }

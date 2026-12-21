@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Windows;
+using AudioRouteMap.Native;
 using AudioRouteMap.Services;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
@@ -13,6 +14,18 @@ public partial class App : System.Windows.Application
 {
     [DllImport("psapi.dll")]
     private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    private static int CountChildWindows(IntPtr parent)
+    {
+        if (parent == IntPtr.Zero) return 0;
+        int c = 0;
+        EnumChildWindows(parent, (_, _) => { c++; return true; }, IntPtr.Zero);
+        return c;
+    }
 
     private readonly AudioSnapshotCoordinator _coordinator = new();
     private readonly AudioConfigController _config = new();
@@ -36,6 +49,108 @@ public partial class App : System.Windows.Application
             }
             catch { }
         };
+
+        if (e.Args.Length >= 2 && e.Args[0] == "--test-gui")
+        {
+            string path = e.Args[1];
+            string outFile = e.Args.Length >= 3 ? Path.GetFullPath(e.Args[2]) : Path.GetFullPath("gui_test.txt");
+            try
+            {
+                if (path.EndsWith(".vst3", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var h = new Vst3Host(path);
+                    bool ok = h.Load(48000, 512, out string err);
+                    if (!ok) { File.WriteAllText(outFile, $"LOAD_FAIL: {err}"); Shutdown(2); return; }
+                    var ed = h.OpenEditor("GUI Probe");
+                    Thread.Sleep(2200);
+                    IntPtr hwnd = h.EditorHandle;
+                    int kids = CountChildWindows(hwnd);
+                    File.WriteAllText(outFile, $"VST3\nLoadOk={ok}\nOpenOk={ed.ok} Msg={ed.message}\nCtrlInfo={h.ControllerDebugInfo}\nHwnd=0x{hwnd:X}\nChildCount={kids}\nAttachHr=0x{h.LastAttachHr:X8}\nErr={h.LastEditorError}");
+                    h.Dispose();
+                }
+                else
+                {
+                    using var h = new Vst2Host(path);
+                    bool ok = h.Load(48000, 512, out string err);
+                    if (!ok) { File.WriteAllText(outFile, $"LOAD_FAIL: {err}"); Shutdown(2); return; }
+                    var ed = h.OpenEditor("GUI Probe");
+                    Thread.Sleep(2200);
+                    IntPtr hwnd = h.EditorHandle;
+                    int kids = CountChildWindows(hwnd);
+                    File.WriteAllText(outFile, $"VST2\nLoadOk={ok}\nOpenOk={ed.ok} Msg={ed.message}\nHwnd=0x{hwnd:X}\nChildCount={kids}\nEffEditOpenRes={h.EffEditOpenResult}\nRect={h.EditorRectInfo}\nErr={h.LastEditorError}");
+                    h.Dispose();
+                }
+            }
+            catch (Exception ex) { File.WriteAllText(outFile, $"EXC:\n{ex}"); }
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Length >= 1 && e.Args[0] == "--test-asio-host")
+        {
+            string outFile = e.Args.Length >= 2 ? Path.GetFullPath(e.Args[1]) : Path.GetFullPath("asio_host_test.txt");
+            var sb = new System.Text.StringBuilder();
+            using var root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ASIO");
+            if (root != null)
+            {
+                foreach (string name in root.GetSubKeyNames())
+                {
+                    if (!name.Contains("Insert", StringComparison.OrdinalIgnoreCase) && !name.Equals("Voicemeeter Virtual ASIO", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    using var dk = root.OpenSubKey(name);
+                    string clsid = dk?.GetValue("CLSID")?.ToString() ?? "";
+                    sb.AppendLine($"=== {name} ({clsid}) ===");
+                    try
+                    {
+                        using var host = new AsioHostEngine(clsid, 0, 1, 0, 1, (inL, inR, outL, outR, n) =>
+                        {
+                            Array.Copy(inL, outL, n);
+                            Array.Copy(inR, outR, n);
+                        });
+                        var (ok, err) = host.Start();
+                        if (ok)
+                        {
+                            Thread.Sleep(600);
+                            sb.AppendLine($"START=OK SR={host.SampleRate} Buf={host.BufferFrames} InLat={host.InputLatencyFrames} OutLat={host.OutputLatencyFrames} LatMs={host.LatencyMs:F2} Types=[{host.SampleTypeInfo}] Callbacks={host.CallbackCount} InPk={host.InputPeak:F5} OutPk={host.OutputPeak:F5} CPU={host.CpuPct:F2}%");
+                        }
+                        else
+                        {
+                            sb.AppendLine($"START=FAIL Err={err}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        sb.AppendLine($"EXC={ex.GetType().Name}: {ex.Message}");
+                    }
+                }
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Length >= 1 && e.Args[0] == "--test-asio")
+        {
+            string outFile = e.Args.Length >= 2 ? Path.GetFullPath(e.Args[1]) : Path.GetFullPath("asio_test.txt");
+            var sb = new System.Text.StringBuilder();
+            using var root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ASIO");
+            if (root != null)
+            {
+                foreach (string name in root.GetSubKeyNames())
+                {
+                    using var dk = root.OpenSubKey(name);
+                    string clsid = dk?.GetValue("CLSID")?.ToString() ?? "";
+                    var res = AsioChannelProbe.ProbeCached(clsid);
+                    sb.AppendLine($"=== {name} ({clsid}) ===");
+                    sb.AppendLine($"Ok={res.Ok} In={res.InputChannels} Out={res.OutputChannels} SR={res.SampleRate} Buf={res.PreferredBuffer} ({res.MinBuffer}-{res.MaxBuffer}) Err={res.Error}");
+                    foreach (var ch in res.Channels)
+                        sb.AppendLine($"  [{(ch.IsInput ? "IN " : "OUT")} {ch.Index}] {ch.Name} (grp={ch.Group} type={ch.SampleType} active={ch.IsActive})");
+                }
+            }
+            File.WriteAllText(outFile, sb.ToString());
+            Shutdown(0);
+            return;
+        }
 
         if (e.Args.Length >= 1 && e.Args[0] == "--test-tray")
         {
@@ -177,6 +292,7 @@ public partial class App : System.Windows.Application
                 };
                 SettingsService.Current.PluginSupportEnabled = true;
                 SettingsService.Current.PluginNodes.Add(tmp);
+                VstAudioEngine.Instance.SetSnapshotProvider(() => _coordinator.CollectFullSnapshot());
                 var (ok, msg) = VstAudioEngine.Instance.StartPipeline("__probe__");
                 Thread.Sleep(1500);
                 var states = VstAudioEngine.Instance.GetAllRuntimeStates(new[] { tmp });
@@ -187,8 +303,11 @@ public partial class App : System.Windows.Application
             finally
             {
                 VstAudioEngine.Instance.StopAll();
-                SettingsService.Current.PluginNodes.RemoveAll(n => n.Id == "__probe__");
-                SettingsService.Current.PluginSupportEnabled = prevEn;
+                SettingsService.Update(s =>
+                {
+                    s.PluginNodes.RemoveAll(n => n.Id == "__probe__");
+                    s.PluginSupportEnabled = prevEn;
+                });
             }
             Shutdown(0);
             return;
@@ -236,6 +355,12 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
         InitSystemTray();
 
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { VstAudioEngine.Instance.StopAll(); } catch { }
+            try { VoicemeeterClient.Instance.Dispose(); } catch { }
+        };
+
         bool startInTrayOnly = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
         if (!startInTrayOnly)
         {
@@ -244,6 +369,25 @@ public partial class App : System.Windows.Application
         else
         {
             TrimMemoryToTray();
+        }
+
+        // Honor Auto-Start Engine preference for any enabled plugin nodes (delayed slightly so snapshot is ready)
+        if (SettingsService.Current.PluginSupportEnabled &&
+            SettingsService.Current.PluginNodes.Any(n => n.Enabled && n.AutoStartEngine))
+        {
+            Task.Run(async () =>
+            {
+                await Task.Delay(1800);
+                try
+                {
+                    VstAudioEngine.Instance.SetSnapshotProvider(() => _coordinator.CollectFullSnapshot());
+                    foreach (var pn in SettingsService.Current.PluginNodes.Where(n => n.Enabled && n.AutoStartEngine).ToList())
+                    {
+                        try { VstAudioEngine.Instance.StartPipeline(pn.Id); } catch { }
+                    }
+                }
+                catch { }
+            });
         }
     }
 
