@@ -420,8 +420,22 @@ public partial class MainWindow : Window
                 case "openPluginEditor":
                     {
                         string id = GetStr(root, "id");
-                        // Run on UI STA thread so native VST2 HWND & message loop work reliably
-                        actionRes = Dispatcher.Invoke(() => VstAudioEngine.Instance.OpenPluginEditor(id));
+                        // Start/load VST2 engine off the UI thread first, then only open the native HWND on STA UI thread!
+                        var startChk = await Task.Run<(bool ok, string message)>(() =>
+                        {
+                            var node = SettingsService.Current.PluginNodes.FirstOrDefault(n => n.Id == id);
+                            if (node == null) return (false, "Plugin node not found.");
+                            if (!node.Kind.Equals("VST2", StringComparison.OrdinalIgnoreCase))
+                                return (false, "Native GUI editor is only available for VST2 (.dll) plugins.");
+                            var rtMap = VstAudioEngine.Instance.GetAllRuntimeStates(new[] { node });
+                            if (rtMap.TryGetValue(id, out var rt) && rt.IsRunning)
+                                return (true, "");
+                            return VstAudioEngine.Instance.StartPipeline(id);
+                        });
+                        if (!startChk.ok)
+                            actionRes = startChk;
+                        else
+                            actionRes = Dispatcher.Invoke(() => VstAudioEngine.Instance.OpenPluginEditor(id));
                         break;
                     }
                 case "setSessionChannelBalance":

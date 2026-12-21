@@ -23,18 +23,18 @@
         </div>
       </div>
 
-      <nav class="tabs" id="mainTabs">
-        <button class="tab active" data-tab="map" data-tip="Interactive 7-layer live signal routing diagram from Apps to Hardware/Bluetooth/Jacks.">Routing Map</button>
-        <button class="tab" data-tab="endpoints" data-tip="All Render & Capture endpoints with Mix/Device sample rate, bit depth, IAudioClient3 latency, volume & SysFx status.">Endpoints &amp; Latency</button>
-        <button class="tab" data-tab="apos" data-tip="All Audio Processing Objects (Realtek, DTS, Microsoft, Intel) attached to endpoints in SFX → MFX → EFX order.">APOs &amp; Effects</button>
-        <button class="tab" data-tab="legacy" data-tip="Legacy MME (waveOut/waveIn), DirectSound GUIDs, ASIO drivers, MIDI ports, and Mixers mapped to endpoints.">MME / DSound / ASIO / MIDI</button>
-        <button class="tab" data-tab="drivers" data-tip="PnP Kernel Audio Drivers (.sys), parent PCI/USB/Bluetooth bus hierarchy, and Windows Audio Services.">Kernel Drivers &amp; Bus</button>
+      <nav class="tabs" id="mainTabs" role="tablist" aria-label="Audio Route Map Views">
+        <button class="tab active" role="tab" aria-selected="true" data-tab="map" data-tip="Interactive 7-layer live signal routing diagram from Apps to Hardware/Bluetooth/Jacks.">Routing Map</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="endpoints" data-tip="All Render & Capture endpoints with Mix/Device sample rate, bit depth, IAudioClient3 latency, volume & SysFx status.">Endpoints &amp; Latency</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="apos" data-tip="All Audio Processing Objects (Realtek, DTS, Microsoft, Intel) attached to endpoints in SFX → MFX → EFX order.">APOs &amp; Effects</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="legacy" data-tip="Legacy MME (waveOut/waveIn), DirectSound GUIDs, ASIO drivers, MIDI ports, and Mixers mapped to endpoints.">MME / DSound / ASIO / MIDI</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="drivers" data-tip="PnP Kernel Audio Drivers (.sys), parent PCI/USB/Bluetooth bus hierarchy, and Windows Audio Services.">Kernel Drivers &amp; Bus</button>
       </nav>
 
       <div class="toolbar-actions">
         <div class="search-wrap">
-          <input type="text" id="searchInput" placeholder="Filter app, device, APO, .sys, BT..." />
-          <button id="clearSearchBtn" title="Clear filter">&times;</button>
+          <input type="text" id="searchInput" aria-label="Filter audio graph" placeholder="Filter app, device, APO, .sys, BT..." />
+          <button id="clearSearchBtn" aria-label="Clear filter" title="Clear filter">&times;</button>
         </div>
         <button class="btn" id="pauseBtn" title="Pause/Resume Live Updates">
           <span class="live-dot" id="liveDot"></span>

@@ -31,11 +31,17 @@ internal sealed class VoicemeeterClient : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
     private delegate int DSetParameters(string szParamScript);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    private delegate int DGetParameterStringW(string szParamName, StringBuilder szString);
+
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
     private delegate int DGetParameterStringA(string szParamName, StringBuilder szString);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int DGetDeviceNumber();
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
+    private delegate int DGetDeviceDescW(int zindex, out int nType, StringBuilder szDeviceName, StringBuilder szHardwareId);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
     private delegate int DGetDeviceDescA(int zindex, out int nType, StringBuilder szDeviceName, StringBuilder szHardwareId);
@@ -54,10 +60,13 @@ internal sealed class VoicemeeterClient : IDisposable
     private DGetParameterFloat? _getFloat;
     private DSetParameterFloat? _setFloat;
     private DSetParameters? _setParams;
+    private DGetParameterStringW? _getStrW;
     private DGetParameterStringA? _getStr;
     private DGetDeviceNumber? _outNum;
+    private DGetDeviceDescW? _outDescW;
     private DGetDeviceDescA? _outDesc;
     private DGetDeviceNumber? _inNum;
+    private DGetDeviceDescW? _inDescW;
     private DGetDeviceDescA? _inDesc;
     private DGetLevel? _getLevel;
 
@@ -132,10 +141,13 @@ internal sealed class VoicemeeterClient : IDisposable
                     _getFloat = GetExport<DGetParameterFloat>("VBVMR_GetParameterFloat");
                     _setFloat = GetExport<DSetParameterFloat>("VBVMR_SetParameterFloat");
                     _setParams = GetExport<DSetParameters>("VBVMR_SetParameters");
+                    _getStrW = GetExport<DGetParameterStringW>("VBVMR_GetParameterStringW");
                     _getStr = GetExport<DGetParameterStringA>("VBVMR_GetParameterStringA");
                     _outNum = GetExport<DGetDeviceNumber>("VBVMR_Output_GetDeviceNumber");
+                    _outDescW = GetExport<DGetDeviceDescW>("VBVMR_Output_GetDeviceDescW");
                     _outDesc = GetExport<DGetDeviceDescA>("VBVMR_Output_GetDeviceDescA");
                     _inNum = GetExport<DGetDeviceNumber>("VBVMR_Input_GetDeviceNumber");
+                    _inDescW = GetExport<DGetDeviceDescW>("VBVMR_Input_GetDeviceDescW");
                     _inDesc = GetExport<DGetDeviceDescA>("VBVMR_Input_GetDeviceDescA");
                     _getLevel = GetExport<DGetLevel>("VBVMR_GetLevel");
                 }
@@ -169,8 +181,8 @@ internal sealed class VoicemeeterClient : IDisposable
             if (!_loggedIn || _dirty == null || _getType == null) return false;
             _dirty();
             if (_getType(out vmType) != 0) return false;
-            if (_outNum != null && _outDesc != null) outDescs = ReadDescs(_outNum, _outDesc);
-            if (_inNum != null && _inDesc != null) inDescs = ReadDescs(_inNum, _inDesc);
+            if (_outNum != null) outDescs = ReadDescs(_outNum, _outDescW, _outDesc);
+            if (_inNum != null) inDescs = ReadDescs(_inNum, _inDescW, _inDesc);
             return true;
         }
     }
@@ -189,11 +201,19 @@ internal sealed class VoicemeeterClient : IDisposable
         val = "";
         lock (_lock)
         {
-            if (!_loggedIn || _getStr == null) return false;
+            if (!_loggedIn) return false;
             var sb = new StringBuilder(256);
-            if (_getStr(param, sb) != 0) return false;
-            val = sb.ToString().Trim();
-            return true;
+            if (_getStrW != null && _getStrW(param, sb) == 0)
+            {
+                val = sb.ToString().Trim();
+                return true;
+            }
+            if (_getStr != null && _getStr(param, sb) == 0)
+            {
+                val = sb.ToString().Trim();
+                return true;
+            }
+            return false;
         }
     }
 
@@ -234,7 +254,7 @@ internal sealed class VoicemeeterClient : IDisposable
         }
     }
 
-    private static List<(string mode, string name, string hw)> ReadDescs(DGetDeviceNumber getNum, DGetDeviceDescA getDesc)
+    private static List<(string mode, string name, string hw)> ReadDescs(DGetDeviceNumber getNum, DGetDeviceDescW? getDescW, DGetDeviceDescA? getDescA)
     {
         var list = new List<(string, string, string)>();
         int count = getNum();
@@ -242,7 +262,9 @@ internal sealed class VoicemeeterClient : IDisposable
         {
             var dn = new StringBuilder(256);
             var hw = new StringBuilder(256);
-            if (getDesc(i, out int tp, dn, hw) == 0)
+            int tp = 0;
+            int rc = getDescW != null ? getDescW(i, out tp, dn, hw) : (getDescA != null ? getDescA(i, out tp, dn, hw) : -1);
+            if (rc == 0)
             {
                 string mode = tp switch
                 {

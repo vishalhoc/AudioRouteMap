@@ -1222,10 +1222,12 @@
           return { key: `dg:1:${n.flow}:${family}`, layer: 1, title: family, sub: `${n.flow} APIs`, flow: n.flow };
         }
         if (n.layer === 2 && (n.category === 'EndpointRender' || n.category === 'EndpointCapture')) {
-          const drv = stripParens(n.title);
-          if (!drv || drv.length < 3) return null;
+          const epObj = state.snapshot.endpoints.find(e => e.id === n.refId);
+          const hwKey = epObj?.topology?.hardwareDeviceId || epObj?.interfaceName || stripParens(n.title);
+          if (!hwKey || hwKey.length < 3) return null;
+          const drvLabel = epObj?.interfaceName || stripParens(n.title);
           // Only group families that actually have multiple endpoints (single unique device stays ungrouped!)
-          return { key: `dg:2:${n.flow}:${drv}`, layer: 2, title: drv, sub: `${n.flow} Endpoints`, flow: n.flow };
+          return { key: `dg:2:${n.flow}:${hwKey}`, layer: 2, title: drvLabel, sub: `${n.flow} Endpoints`, flow: n.flow };
         }
         if (n.layer === 4 && n.category === 'KSTopology') {
           const hw = n.metrics?.HardwareId || '';
@@ -1373,7 +1375,17 @@
     const multiSig = [...state.selectedMultiIds].sort().join(',');
     const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
     if ((state._lastMapSig === layoutSig || selectFocusedInMap) && nodesLayer.children.length === nodes.length) {
-      state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
+      // Prune stale multi-selected IDs & cap openDetails size so Sets stay bounded across long sessions
+    const liveIds = new Set(nodes.map(x => x.id));
+    for (const mid of state.selectedMultiIds) {
+      if (!liveIds.has(mid) && !state.snapshot.graph.nodes.some(x => x.id === mid))
+        state.selectedMultiIds.delete(mid);
+    }
+    if (state.openDetails.size > 250) {
+      const keep = [...state.openDetails].slice(-180);
+      state.openDetails = new Set(keep);
+    }
+    state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
       state._mapEdgesById = new Map(edges.map(x => [x.id, x]));
       const nodeElById = new Map();
       for (const el of nodesLayer.children) {
@@ -2090,6 +2102,16 @@
     wireLabelsSvg.innerHTML = labelsHtml.join('');
 
     // Save current map context for delegated node & wire events (zero per-render listener churn)
+    // Prune stale multi-selected IDs & cap openDetails size so Sets stay bounded across long sessions
+    const liveIds = new Set(nodes.map(x => x.id));
+    for (const mid of state.selectedMultiIds) {
+      if (!liveIds.has(mid) && !state.snapshot.graph.nodes.some(x => x.id === mid))
+        state.selectedMultiIds.delete(mid);
+    }
+    if (state.openDetails.size > 250) {
+      const keep = [...state.openDetails].slice(-180);
+      state.openDetails = new Set(keep);
+    }
     state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
     state._mapEdgesById = new Map(edges.map(x => [x.id, x]));
     state._mapAdj = adj;
@@ -4011,7 +4033,18 @@
 
     const epMap = new Map();
     const vbConfigs = new Map();
+    const expandedIds = [];
     for (const nid of state.selectedMultiIds) {
+      const mapCard = state._mapNodesById?.get(nid);
+      if (mapCard?._groupedItems?.length) {
+        for (const it of mapCard._groupedItems) expandedIds.push(it.id);
+      } else if (mapCard?._groupedApps?.length) {
+        for (const { node: an } of mapCard._groupedApps) expandedIds.push(an.id);
+      } else {
+        expandedIds.push(nid);
+      }
+    }
+    for (const nid of expandedIds) {
       const gn = state.snapshot.graph.nodes.find(x => x.id === nid);
       if (!gn) continue;
       if (gn.refType === 'Endpoint') {

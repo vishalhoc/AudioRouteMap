@@ -64,6 +64,10 @@ internal sealed class AudioGraphBuilder
         foreach (var kd in snap.KernelDevices) kd.ConnectedEndpointIds.Clear();
 
         var epById = snap.Endpoints.ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase);
+        // O(1) active-session endpoint lookup (eliminates repeated O(N²) snap.Sessions.Any scans)
+        var activeEpIds = new HashSet<string>(
+            snap.Sessions.Where(s => s.State == "Active").Select(s => s.EndpointId),
+            StringComparer.OrdinalIgnoreCase);
 
         // Identify endpoints whose output is actively consumed as input by a live DSP router strip
         // (e.g. Voicemeeter AUX Input feeding Voicemeeter Potato strips routed to A2/B2)
@@ -204,7 +208,7 @@ internal sealed class AudioGraphBuilder
             string epNodeId = $"ep:{ep.Id}";
             float epPeak = ep.PeakMeter?.MasterPeak ?? 0f;
             bool epHasAudio = epPeak > LiveSignalThreshold;
-            bool epHasOpenStream = epHasAudio || snap.Sessions.Any(s => s.EndpointId == ep.Id && s.State == "Active");
+            bool epHasOpenStream = epHasAudio || activeEpIds.Contains(ep.Id);
 
             var roles = new List<string>();
             if (ep.IsDefaultConsole) roles.Add("Default");
@@ -933,7 +937,7 @@ internal sealed class AudioGraphBuilder
                 float cPeak = cap.PeakMeter?.MasterPeak ?? 0f;
                 bool cMuted = cap.Volume?.IsMuted == true;
                 bool loopLive = !cMuted && (anyRenLive || cPeak > LiveSignalThreshold);
-                bool loopActive = !cMuted && (anyRenActive || snap.Sessions.Any(s => s.EndpointId == cap.Id && s.State == "Active"));
+                bool loopActive = !cMuted && (anyRenActive || activeEpIds.Contains(cap.Id));
 
                 var capFmt = cap.DeviceFormat ?? cap.MixFormat;
                 string srInfo = capFmt != null ? $"{capFmt.SampleRate / 1000.0:0.#}kHz/{capFmt.Channels}ch" : "DMA";
@@ -970,7 +974,9 @@ internal sealed class AudioGraphBuilder
                         if (loopLive)
                         {
                             capNode.HasLiveAudio = true;
-                            if (maxRenPeak > capNode.PeakLevel) capNode.PeakLevel = maxRenPeak;
+                            // Only propagate Render peak when this virtual cable has an unambiguous single active Render source
+                            float peakForCap = cPeak > LiveSignalThreshold ? cPeak : (renEps.Count == 1 ? maxRenPeak : cPeak);
+                            if (peakForCap > capNode.PeakLevel) capNode.PeakLevel = peakForCap;
                         }
                     }
                 }

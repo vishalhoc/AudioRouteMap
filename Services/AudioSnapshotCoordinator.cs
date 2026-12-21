@@ -173,26 +173,30 @@ internal sealed class AudioSnapshotCoordinator
         {
             foreach (var bus in router.Buses)
             {
-                if (bus.Kind != "Physical" || string.IsNullOrWhiteSpace(bus.TargetEndpointId)) continue;
-                bool isExclusiveMode = bus.DriverMode.Equals("KS", StringComparison.OrdinalIgnoreCase) ||
-                                       bus.DriverMode.Equals("WDM", StringComparison.OrdinalIgnoreCase) ||
-                                       bus.DriverMode.Equals("ASIO", StringComparison.OrdinalIgnoreCase);
+                if (bus.Kind != "Physical" || string.IsNullOrWhiteSpace(bus.TargetEndpointId) || string.IsNullOrWhiteSpace(bus.DeviceName)) continue;
+                bool isExclusiveMode = bus.SampleRate > 0 && (
+                    bus.DriverMode.Equals("KS", StringComparison.OrdinalIgnoreCase) ||
+                    bus.DriverMode.Equals("WDM", StringComparison.OrdinalIgnoreCase) ||
+                    bus.DriverMode.Equals("ASIO", StringComparison.OrdinalIgnoreCase));
                 if (isExclusiveMode && epById.TryGetValue(bus.TargetEndpointId, out var ep))
                 {
+                    string tag = $"{router.Edition} Bus {bus.BusId} ({bus.DriverMode})";
                     ep.IsExclusiveInUse = true;
-                    ep.ExclusiveInUseBy = $"{router.Edition} Bus {bus.BusId} ({bus.DriverMode})";
+                    ep.ExclusiveInUseBy = string.IsNullOrEmpty(ep.ExclusiveInUseBy) ? tag : (ep.ExclusiveInUseBy.Contains(tag) ? ep.ExclusiveInUseBy : $"{ep.ExclusiveInUseBy}, {tag}");
                 }
             }
             foreach (var st in router.Strips)
             {
-                if (st.Kind != "Hardware" || string.IsNullOrWhiteSpace(st.SourceEndpointId)) continue;
-                bool isExclusiveMode = st.SourceDriverMode.Equals("KS", StringComparison.OrdinalIgnoreCase) ||
-                                       st.SourceDriverMode.Equals("WDM", StringComparison.OrdinalIgnoreCase) ||
-                                       st.SourceDriverMode.Equals("ASIO", StringComparison.OrdinalIgnoreCase);
+                if (st.Kind != "Hardware" || string.IsNullOrWhiteSpace(st.SourceEndpointId) || string.IsNullOrWhiteSpace(st.SourceDeviceName)) continue;
+                bool isExclusiveMode = st.RoutedBuses.Count > 0 && (
+                    st.SourceDriverMode.Equals("KS", StringComparison.OrdinalIgnoreCase) ||
+                    st.SourceDriverMode.Equals("WDM", StringComparison.OrdinalIgnoreCase) ||
+                    st.SourceDriverMode.Equals("ASIO", StringComparison.OrdinalIgnoreCase));
                 if (isExclusiveMode && epById.TryGetValue(st.SourceEndpointId, out var ep))
                 {
+                    string tag = $"{router.Edition} {st.Name} ({st.SourceDriverMode})";
                     ep.IsExclusiveInUse = true;
-                    ep.ExclusiveInUseBy = $"{router.Edition} {st.Name} ({st.SourceDriverMode})";
+                    ep.ExclusiveInUseBy = string.IsNullOrEmpty(ep.ExclusiveInUseBy) ? tag : (ep.ExclusiveInUseBy.Contains(tag) ? ep.ExclusiveInUseBy : $"{ep.ExclusiveInUseBy}, {tag}");
                 }
             }
         }

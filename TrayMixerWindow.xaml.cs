@@ -238,6 +238,20 @@ public partial class TrayMixerWindow : Window
             }
         };
         MasterOutSlider.ValueChanged += (_, _) => MasterOutPct.Text = $"{Math.Round(MasterOutSlider.Value)}%";
+        MasterOutSlider.PreviewMouseWheel += async (_, e) =>
+        {
+            if (string.IsNullOrEmpty(_defaultOutId)) return;
+            MasterOutSlider.Value = Math.Clamp(MasterOutSlider.Value + (e.Delta > 0 ? 2 : -2), 0, 100);
+            e.Handled = true;
+            float vol = (float)(MasterOutSlider.Value / 100.0);
+            await Task.Run(() => _config.SetEndpointVolume(_defaultOutId, vol, null));
+        };
+        MasterOutSlider.KeyUp += async (_, _) =>
+        {
+            if (string.IsNullOrEmpty(_defaultOutId)) return;
+            float vol = (float)(MasterOutSlider.Value / 100.0);
+            await Task.Run(() => _config.SetEndpointVolume(_defaultOutId, vol, null));
+        };
 
         MasterInSlider.PreviewMouseLeftButtonDown += (_, _) => _isDraggingMasterIn = true;
         MasterInSlider.LostMouseCapture += (_, _) => _isDraggingMasterIn = false;
@@ -252,6 +266,20 @@ public partial class TrayMixerWindow : Window
             }
         };
         MasterInSlider.ValueChanged += (_, _) => MasterInPct.Text = $"{Math.Round(MasterInSlider.Value)}%";
+        MasterInSlider.PreviewMouseWheel += async (_, e) =>
+        {
+            if (string.IsNullOrEmpty(_defaultInId)) return;
+            MasterInSlider.Value = Math.Clamp(MasterInSlider.Value + (e.Delta > 0 ? 2 : -2), 0, 100);
+            e.Handled = true;
+            float vol = (float)(MasterInSlider.Value / 100.0);
+            await Task.Run(() => _config.SetEndpointVolume(_defaultInId, vol, null));
+        };
+        MasterInSlider.KeyUp += async (_, _) =>
+        {
+            if (string.IsNullOrEmpty(_defaultInId)) return;
+            float vol = (float)(MasterInSlider.Value / 100.0);
+            await Task.Run(() => _config.SetEndpointVolume(_defaultInId, vol, null));
+        };
 
         SizeChanged += (_, _) => { if (IsVisible) AnchorToTrayBottom(); };
         Deactivated += (_, _) => { if (!IsAnyDropdownOpen()) Hide(); };
