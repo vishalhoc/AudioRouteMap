@@ -181,6 +181,10 @@ internal sealed unsafe class AsioHostEngine : IDisposable
     private float[][] _inBuffers = Array.Empty<float[]>();
     private float[][] _outBuffers = Array.Empty<float[]>();
 
+    private volatile bool _resetRequested;
+    public event Action<int>? SampleRateChanged;
+    public event Action? ResetRequested;
+
     public int SampleRate { get; private set; } = 44100;
     public int BufferFrames { get; private set; } = 512;
     public int InputLatencyFrames { get; private set; }
@@ -405,6 +409,11 @@ internal sealed unsafe class AsioHostEngine : IDisposable
                         TranslateMessage(ref msg);
                         DispatchMessage(ref msg);
                     }
+                    if (_resetRequested)
+                    {
+                        _resetRequested = false;
+                        try { ResetRequested?.Invoke(); } catch { }
+                    }
                     _stopEvt.Wait(50);
                 }
             }
@@ -524,22 +533,38 @@ internal sealed unsafe class AsioHostEngine : IDisposable
     private void OnSampleRateDidChange(double sRate)
     {
         if (double.IsFinite(sRate) && sRate >= 8000)
-            SampleRate = (int)Math.Round(sRate);
+        {
+            int nextSr = (int)Math.Round(sRate);
+            if (nextSr != SampleRate)
+            {
+                SampleRate = nextSr;
+                try { SampleRateChanged?.Invoke(nextSr); } catch { }
+            }
+        }
     }
 
     private int OnAsioMessage(int selector, int value, IntPtr message, IntPtr opt)
     {
-        return selector switch
+        switch (selector)
         {
-            kAsioSelectorSupported => (value == kAsioSelectorSupported || value == kAsioEngineVersion || value == kAsioResetRequest || value == kAsioBufferSizeChange || value == kAsioResyncRequest || value == kAsioLatenciesChanged) ? 1 : 0,
-            kAsioEngineVersion => 2,
-            kAsioResetRequest => 1,
-            kAsioBufferSizeChange => 0,
-            kAsioResyncRequest => 1,
-            kAsioLatenciesChanged => 1,
-            kAsioSupportsTimeInfo => 0,
-            _ => 0
-        };
+            case kAsioSelectorSupported:
+                return (value == kAsioSelectorSupported || value == kAsioEngineVersion || value == kAsioResetRequest || value == kAsioBufferSizeChange || value == kAsioResyncRequest || value == kAsioLatenciesChanged) ? 1 : 0;
+            case kAsioEngineVersion:
+                return 2;
+            case kAsioResetRequest:
+            case kAsioResyncRequest:
+                _resetRequested = true;
+                return 1;
+            case kAsioBufferSizeChange:
+                _resetRequested = true;
+                return 1;
+            case kAsioLatenciesChanged:
+                return 1;
+            case kAsioSupportsTimeInfo:
+                return 0;
+            default:
+                return 0;
+        }
     }
 
     private static void UnpackChannel(IntPtr src, int sampleType, float[] dst, int frames)

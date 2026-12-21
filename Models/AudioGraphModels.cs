@@ -29,6 +29,7 @@ public sealed class PluginSnapshotInfo
     public List<VstPluginInfo> DiscoveredPlugins { get; set; } = new();
     public List<AudioRouteMap.Services.PluginNodeConfig> Nodes { get; set; } = new();
     public Dictionary<string, PluginRuntimeState> RuntimeStates { get; set; } = new();
+    public List<string> BusyEndpointIds { get; set; } = new();
 }
 
 public sealed class PluginRuntimeState
@@ -93,6 +94,8 @@ public sealed class VirtualRouterInfo
     public string Edition { get; set; } = "";
     public int ProcessId { get; set; }
     public string ExePath { get; set; } = "";
+    public bool PostFxInsert { get; set; }
+    public List<bool> InsertChannels { get; set; } = new();
     public List<RouterStripInfo> Strips { get; set; } = new();
     public List<RouterBusInfo> Buses { get; set; } = new();
 }

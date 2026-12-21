@@ -44,7 +44,8 @@ internal static class VstPluginService
             SearchPaths = s.VstSearchPaths.ToList(),
             DiscoveredPlugins = discovered,
             Nodes = nodes,
-            RuntimeStates = runtimeStates
+            RuntimeStates = runtimeStates,
+            BusyEndpointIds = VstAudioEngine.GetKnownBusyEndpoints().ToList()
         };
     }
 

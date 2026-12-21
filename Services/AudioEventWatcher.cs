@@ -41,6 +41,8 @@ internal sealed class AudioEventWatcher : IMMNotificationClient, IDisposable
         _onChanged = onChanged;
     }
 
+    private IntPtr _callbackUnk;
+
     public bool Start()
     {
         lock (_lock)
@@ -49,8 +51,14 @@ internal sealed class AudioEventWatcher : IMMNotificationClient, IDisposable
             try
             {
                 _enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-                int hr = _enumerator.RegisterEndpointNotificationCallback(Marshal.GetComInterfaceForObject(this, typeof(IMMNotificationClient)));
-                return hr == 0;
+                _callbackUnk = Marshal.GetComInterfaceForObject(this, typeof(IMMNotificationClient));
+                int hr = _enumerator.RegisterEndpointNotificationCallback(_callbackUnk);
+                if (hr != 0)
+                {
+                    CleanupEnumerator();
+                    return false;
+                }
+                return true;
             }
             catch
             {
@@ -121,9 +129,17 @@ internal sealed class AudioEventWatcher : IMMNotificationClient, IDisposable
     {
         if (_enumerator != null)
         {
-            try { _enumerator.UnregisterEndpointNotificationCallback(Marshal.GetComInterfaceForObject(this, typeof(IMMNotificationClient))); } catch { }
+            if (_callbackUnk != IntPtr.Zero)
+            {
+                try { _enumerator.UnregisterEndpointNotificationCallback(_callbackUnk); } catch { }
+            }
             try { Marshal.ReleaseComObject(_enumerator); } catch { }
             _enumerator = null;
+        }
+        if (_callbackUnk != IntPtr.Zero)
+        {
+            try { Marshal.Release(_callbackUnk); } catch { }
+            _callbackUnk = IntPtr.Zero;
         }
     }
 

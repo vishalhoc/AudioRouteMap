@@ -87,6 +87,44 @@ internal sealed unsafe class Vst3Host : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate uint GetLatencySamplesFn(IntPtr self);
 
+    // IComponent::getState / setState (slots 12 and 13 after IUnknown 0..2, IPluginBase 3..4, IComponent 5..11)
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetSetStateFn(IntPtr self, IntPtr stateStream);
+
+    // IBStream callbacks (pure C# managed COM vtable for zero-SDK VST3 preset save/restore)
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int StreamReadFn(IntPtr self, byte* buffer, int numBytes, int* numBytesRead);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int StreamWriteFn(IntPtr self, byte* buffer, int numBytes, int* numBytesWritten);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int StreamSeekFn(IntPtr self, long pos, int mode, long* result);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int StreamTellFn(IntPtr self, long* pos);
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct ProcessContext
+    {
+        public uint State;            // kPlaying=1<<1, kTempoValid=1<<10, kProjectTimeMusicValid=1<<9
+        public double SampleRate;
+        public long ProjectTimeSamples;
+        public long SystemTime;
+        public long ContinousTimeSamples;
+        public double ProjectTimeMusic;
+        public double BarPositionMusic;
+        public double CycleStartMusic;
+        public double CycleEndMusic;
+        public double Tempo;
+        public int TimeSigNumerator;
+        public int TimeSigDenominator;
+        public int SmpteOffsetSubframes;
+        public int FrameRateFramesPerSecond;
+        public int FrameRateFlags;
+        public int SamplesToNextClock;
+    }
+
     // IEditController / IPlugView / IConnectionPoint
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ConnectFn(IntPtr self, IntPtr other);
@@ -497,10 +535,26 @@ internal sealed unsafe class Vst3Host : IDisposable
         }
     }
 
+    private long _samplePos;
+    private IntPtr _ctxBuf;
+
     public void ProcessStereo(float* inL, float* inR, float* outL, float* outR, int frames)
     {
         if (!_isProcessing || _isDisposed || _processFn == null || _processor == IntPtr.Zero || frames <= 0)
             return;
+
+        if (_ctxBuf == IntPtr.Zero)
+            _ctxBuf = Marshal.AllocHGlobal(Marshal.SizeOf<ProcessContext>());
+
+        var ctx = (ProcessContext*)_ctxBuf;
+        ctx->State = (1u << 1) | (1u << 9) | (1u << 10); // kPlaying | kProjectTimeMusicValid | kTempoValid
+        ctx->SampleRate = SampleRate > 0 ? SampleRate : 48000.0;
+        ctx->ProjectTimeSamples = _samplePos;
+        ctx->ContinousTimeSamples = _samplePos;
+        ctx->Tempo = 120.0;
+        ctx->TimeSigNumerator = 4;
+        ctx->TimeSigDenominator = 4;
+        ctx->ProjectTimeMusic = (_samplePos / ctx->SampleRate) * 2.0; // 120 BPM = 2 beats/sec
 
         float** inp = (float**)_inChPtrs;
         float** outp = (float**)_outChPtrs;
@@ -525,9 +579,121 @@ internal sealed unsafe class Vst3Host : IDisposable
             NumInputs = 1,
             NumOutputs = 1,
             Inputs = inBus,
-            Outputs = outBus
+            Outputs = outBus,
+            ProcessContext = _ctxBuf
         };
         _processFn(_processor, &data);
+        _samplePos += frames;
+    }
+
+    // Zero-SDK managed COM IBStream backed by a MemoryStream for VST3 preset persistence
+    private sealed class ManagedBStream : IDisposable
+    {
+        private readonly MemoryStream _ms;
+        public IntPtr ComPtr { get; private set; }
+        private IntPtr _vtbl;
+        private readonly QueryInterfaceFn _qi;
+        private readonly AddRefFn _addRef;
+        private readonly ReleaseFn _release;
+        private readonly StreamReadFn _read;
+        private readonly StreamWriteFn _write;
+        private readonly StreamSeekFn _seek;
+        private readonly StreamTellFn _tell;
+
+        public ManagedBStream(byte[]? initial = null)
+        {
+            _ms = initial != null ? new MemoryStream(initial, writable: true) : new MemoryStream();
+            _qi = (IntPtr _, byte* _, out IntPtr outObj) => { outObj = IntPtr.Zero; return unchecked((int)0x80004002); };
+            _addRef = _ => 1;
+            _release = _ => 1;
+            _read = (IntPtr _, byte* buf, int n, int* nRead) =>
+            {
+                if (n <= 0 || buf == null) { if (nRead != null) *nRead = 0; return 0; }
+                var span = new Span<byte>(buf, n);
+                int r = _ms.Read(span);
+                if (nRead != null) *nRead = r;
+                return 0;
+            };
+            _write = (IntPtr _, byte* buf, int n, int* nWritten) =>
+            {
+                if (n <= 0 || buf == null) { if (nWritten != null) *nWritten = 0; return 0; }
+                _ms.Write(new ReadOnlySpan<byte>(buf, n));
+                if (nWritten != null) *nWritten = n;
+                return 0;
+            };
+            _seek = (IntPtr _, long pos, int mode, long* result) =>
+            {
+                var orig = mode switch { 1 => SeekOrigin.Current, 2 => SeekOrigin.End, _ => SeekOrigin.Begin };
+                long np = _ms.Seek(pos, orig);
+                if (result != null) *result = np;
+                return 0;
+            };
+            _tell = (IntPtr _, long* pos) => { if (pos != null) *pos = _ms.Position; return 0; };
+
+            _vtbl = Marshal.AllocHGlobal(7 * IntPtr.Size);
+            IntPtr* v = (IntPtr*)_vtbl;
+            v[0] = Marshal.GetFunctionPointerForDelegate(_qi);
+            v[1] = Marshal.GetFunctionPointerForDelegate(_addRef);
+            v[2] = Marshal.GetFunctionPointerForDelegate(_release);
+            v[3] = Marshal.GetFunctionPointerForDelegate(_read);
+            v[4] = Marshal.GetFunctionPointerForDelegate(_write);
+            v[5] = Marshal.GetFunctionPointerForDelegate(_seek);
+            v[6] = Marshal.GetFunctionPointerForDelegate(_tell);
+
+            ComPtr = Marshal.AllocHGlobal(IntPtr.Size);
+            *(IntPtr*)ComPtr = _vtbl;
+        }
+
+        public byte[] ToArray() => _ms.ToArray();
+
+        public void Dispose()
+        {
+            if (ComPtr != IntPtr.Zero) { Marshal.FreeHGlobal(ComPtr); ComPtr = IntPtr.Zero; }
+            if (_vtbl != IntPtr.Zero) { Marshal.FreeHGlobal(_vtbl); _vtbl = IntPtr.Zero; }
+            _ms.Dispose();
+        }
+    }
+
+    public string? GetStateBase64()
+    {
+        if (_isDisposed || _component == IntPtr.Zero) return null;
+        lock (_lock)
+        {
+            try
+            {
+                using var bs = new ManagedBStream();
+                int hr = GetVtbl<GetSetStateFn>(_component, 12)(_component, bs.ComPtr);
+                if (hr == 0)
+                {
+                    byte[] bytes = bs.ToArray();
+                    if (bytes.Length > 0 && bytes.Length < 4 * 1024 * 1024)
+                        return "V3:" + Convert.ToBase64String(bytes);
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    public void SetStateBase64(string? state)
+    {
+        if (string.IsNullOrWhiteSpace(state) || !state.StartsWith("V3:", StringComparison.Ordinal) ||
+            _isDisposed || _component == IntPtr.Zero) return;
+        lock (_lock)
+        {
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(state[3..]);
+                using var bs = new ManagedBStream(bytes);
+                GetVtbl<GetSetStateFn>(_component, 13)(_component, bs.ComPtr);
+                if (_controller != IntPtr.Zero && _controllerIsSeparate)
+                {
+                    using var bs2 = new ManagedBStream(bytes);
+                    try { GetVtbl<GetSetStateFn>(_controller, 6)(_controller, bs2.ComPtr); } catch { }
+                }
+            }
+            catch { }
+        }
     }
 
     public (bool ok, string message) OpenEditor(string title)
@@ -664,6 +830,7 @@ internal sealed unsafe class Vst3Host : IDisposable
         }
         catch { }
 
+        if (_ctxBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_ctxBuf); _ctxBuf = IntPtr.Zero; }
         if (_inChPtrs != IntPtr.Zero) { Marshal.FreeHGlobal(_inChPtrs); _inChPtrs = IntPtr.Zero; }
         if (_outChPtrs != IntPtr.Zero) { Marshal.FreeHGlobal(_outChPtrs); _outChPtrs = IntPtr.Zero; }
         if (_inBusBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_inBusBuf); _inBusBuf = IntPtr.Zero; }

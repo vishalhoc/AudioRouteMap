@@ -154,11 +154,18 @@ internal sealed class VoicemeeterClient : IDisposable
 
                 if (!_loggedIn && _login != null)
                 {
-                    if (_login() >= 0)
+                    int loginRc = _login();
+                    // 0 = logged in & Voicemeeter running; 1 = OK but Voicemeeter not launched yet (we already checked vmPid > 0)
+                    if (loginRc == 0)
                     {
                         _loggedIn = true;
                         _connectedPid = vmPid;
-                        Thread.Sleep(60);
+                        Thread.Sleep(25);
+                    }
+                    else if (loginRc == 1)
+                    {
+                        // Immediately release stray handle if Voicemeeter exited mid-check
+                        try { _logout?.Invoke(); } catch { }
                     }
                 }
 
@@ -247,8 +254,6 @@ internal sealed class VoicemeeterClient : IDisposable
             if (rc != 0)
                 return (false, $"Voicemeeter returned {rc} for {paramName}");
 
-            // Allow Voicemeeter's 20ms audio/UI loop to commit the parameter before we read back
-            Thread.Sleep(75);
             _dirty?.Invoke();
             return (true, $"Voicemeeter: {paramName} = {value}");
         }

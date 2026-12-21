@@ -531,20 +531,36 @@
                 </Grid>
             </ScrollViewer>
 
-            <!-- Footer Status Bar + Global Duck / Mono -->
-            <Border Grid.Row="3" Margin="0,8,0,0" Background="#FF0E1626" BorderBrush="#FF1F2D45"
-                    BorderThickness="1" CornerRadius="7" Padding="8,5">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="StatusText" Grid.Column="0" Text="Ready — click icons to toggle individual effects."
-                               Foreground="{StaticResource TextDim}" FontSize="10" TextTrimming="CharacterEllipsis"
-                               VerticalAlignment="Center" Margin="0,0,6,0" />
-                    <StackPanel x:Name="GlobalFxBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" />
-                </Grid>
-            </Border>
+            <!-- Footer: Live DSP Engine Bar + Status + Global Duck / Mono -->
+            <StackPanel Grid.Row="3" Margin="0,8,0,0">
+                <Border x:Name="DspStatusBar" Visibility="Collapsed" Margin="0,0,0,5" Background="#FF161329"
+                        BorderBrush="#FF5B4A99" BorderThickness="1" CornerRadius="7" Padding="8,4">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="DspStatusText" Grid.Column="0" Text="DSP Active"
+                                   Foreground="#FFDDD6FE" FontSize="10" FontWeight="SemiBold" FontFamily="Consolas"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <Button x:Name="DspStopAllBtn" Grid.Column="1" Style="{StaticResource DarkBtn}" Content="■ Stop DSP"
+                                FontSize="9.5" Padding="7,2" ToolTip="Stop all running VST2/VST3/ASIO plugin pipelines" />
+                    </Grid>
+                </Border>
+                <Border Background="#FF0E1626" BorderBrush="#FF1F2D45"
+                        BorderThickness="1" CornerRadius="7" Padding="8,5">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="StatusText" Grid.Column="0" Text="Ready — click icons to toggle individual effects."
+                                   Foreground="{StaticResource TextDim}" FontSize="10" TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <StackPanel x:Name="GlobalFxBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+            </StackPanel>
         </Grid>
     </Border>
 </Window>

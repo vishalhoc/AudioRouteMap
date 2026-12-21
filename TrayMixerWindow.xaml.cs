@@ -120,10 +120,20 @@ public partial class TrayMixerWindow : Window
         _onHidden = onHidden;
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-        _timer.Tick += async (_, _) => await RefreshLiveAsync();
+        _timer.Tick += async (_, _) =>
+        {
+            await RefreshLiveAsync();
+            UpdateDspStatusBar();
+        };
 
         CloseBtn.Click += (_, _) => Hide();
         OpenMapBtn.Click += (_, _) => { Hide(); _openMainWindow(); };
+        DspStopAllBtn.Click += (_, _) =>
+        {
+            var r = VstAudioEngine.Instance.StopAll();
+            SetStatus(r.message, !r.ok);
+            UpdateDspStatusBar();
+        };
 
         // Tabs
         TabAppsBtn.Click += async (_, _) => await SwitchTabAsync("apps");
@@ -296,6 +306,7 @@ public partial class TrayMixerWindow : Window
                 _lastEpSig = "";
                 _lastFxSig = "";
                 await RefreshLiveAsync();
+                UpdateDspStatusBar();
                 _timer.Start();
             }
             else
@@ -1374,6 +1385,26 @@ public partial class TrayMixerWindow : Window
             host.Children.Add(card);
             _devWidgets[ep.Id] = widgets;
         }
+    }
+
+    private void UpdateDspStatusBar()
+    {
+        try
+        {
+            int running = VstAudioEngine.Instance.RunningCount;
+            if (running <= 0)
+            {
+                DspStatusBar.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var states = VstAudioEngine.Instance.GetAllRuntimeStates(SettingsService.Current.PluginNodes);
+            var live = states.Values.Where(v => v.IsRunning).ToList();
+            double cpu = live.Count > 0 ? live.Max(v => v.CpuPct) : 0;
+            int sr = live.FirstOrDefault()?.SampleRate ?? 0;
+            DspStatusText.Text = $"● {running} Live DSP · {sr / 1000.0:0.#}kHz · {cpu:0.0}% CPU";
+            DspStatusBar.Visibility = Visibility.Visible;
+        }
+        catch { }
     }
 }
 

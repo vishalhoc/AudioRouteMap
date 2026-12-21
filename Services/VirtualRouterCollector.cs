@@ -33,6 +33,17 @@ internal sealed class VirtualRouterCollector
             ExePath = exePath
         };
 
+        if (vm.GetFloat("Patch.PostFxInsert", out float postFxVal))
+            router.PostFxInsert = postFxVal >= 0.5f;
+        int maxInsCh = vmType >= 3 ? 34 : (vmType == 2 ? 22 : 0);
+        for (int k = 0; k < maxInsCh; k++)
+        {
+            if (vm.GetFloat($"Patch.insert[{k}]", out float insVal))
+                router.InsertChannels.Add(insVal >= 0.5f);
+            else
+                router.InsertChannels.Add(false);
+        }
+
         int totalStrips = physIn + virtIn;
         for (int s = 0; s < totalStrips; s++)
         {

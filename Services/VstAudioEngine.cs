@@ -32,6 +32,18 @@ internal sealed unsafe class VstAudioEngine : IDisposable
     [DllImport("winmm.dll")]
     private static extern uint timeEndPeriod(uint uPeriod);
 
+    private static readonly ConcurrentDictionary<string, string> _loopbackBusyMap = new(StringComparer.OrdinalIgnoreCase);
+
+    public static IReadOnlyCollection<string> GetKnownBusyEndpoints() => _loopbackBusyMap.Keys.ToArray();
+    public static void ReportEndpointBusy(string epId, string reason)
+    {
+        if (!string.IsNullOrWhiteSpace(epId)) _loopbackBusyMap[epId] = reason;
+    }
+    public static void ClearEndpointBusy(string epId)
+    {
+        if (!string.IsNullOrWhiteSpace(epId)) _loopbackBusyMap.TryRemove(epId, out _);
+    }
+
     private readonly ConcurrentDictionary<string, IPluginPipeline> _pipelines = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PluginRuntimeState> _lastStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _ctlLock = new();
@@ -676,6 +688,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         public volatile float StereoWidth = 1f;
         public volatile bool SoftClipEnabled = true;
         public volatile float ClipCeilingLin = 1f;
+        public int PreferredBufferFrames;
 
         // 1-pole DC blocker state (~10 Hz high-pass)
         public float DcInL, DcOutL, DcInR, DcOutR;
@@ -718,14 +731,14 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             StereoWidth = Math.Clamp(cfg.StereoWidth >= 0f ? cfg.StereoWidth : 1f, 0f, 2f);
             SoftClipEnabled = cfg.SoftClipEnabled;
             ClipCeilingLin = MathF.Pow(10f, Math.Clamp(cfg.ClipCeilingDb, -12f, 0f) / 20f);
+            PreferredBufferFrames = cfg.PreferredBufferFrames > 0 ? Math.Clamp(cfg.PreferredBufferFrames, 32, 4096) : 0;
         }
 
         public void SaveChunk()
         {
-            if (Vst2 == null) return;
             try
             {
-                string? state = Vst2.GetStateBase64();
+                string? state = Vst2 != null ? Vst2.GetStateBase64() : (Vst3 != null ? Vst3.GetStateBase64() : null);
                 if (!string.IsNullOrEmpty(state))
                 {
                     SettingsService.Update(s =>
@@ -887,8 +900,24 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                         DisposeStages();
                         return (false, $"{st.NodeName}: {loadErr}");
                     }
+                    if (!string.IsNullOrWhiteSpace(st.InitialChunk))
+                        st.Vst3.SetStateBase64(st.InitialChunk);
                 }
             }
+
+            bool needRestart = false;
+            void TriggerRestart()
+            {
+                if (needRestart) return;
+                needRestart = true;
+                string firstId = _stages[0].NodeId;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { Thread.Sleep(150); Instance.StartPipeline(firstId); } catch { }
+                });
+            }
+            _asio.SampleRateChanged += _ => TriggerRestart();
+            _asio.ResetRequested += TriggerRestart;
 
             var (ok, err) = _asio.Start();
             if (!ok)
@@ -1014,6 +1043,8 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             var tailSt = _stages[^1];
             float tailGain = tailSt.Bypassed ? 1f : tailSt.GainLin;
             bool tailClip = tailSt.SoftClipEnabled;
+            float tailCeil = Math.Clamp(tailSt.ClipCeilingLin, 0.25f, 1f);
+            float tailInvC = 1f / tailCeil;
             for (int c = 2; c < outs.Length; c++)
             {
                 float[] dst = outs[c];
@@ -1024,7 +1055,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                     {
                         float v = src[i] * tailGain;
                         if (!float.IsFinite(v)) v = 0f;
-                        if (tailClip && (v > 1f || v < -1f)) v = MathF.Tanh(v);
+                        if (tailClip && (v > tailCeil || v < -tailCeil)) v = MathF.Tanh(v * tailInvC) * tailCeil;
                         dst[i] = v;
                     }
                 }
@@ -1097,9 +1128,9 @@ internal sealed unsafe class VstAudioEngine : IDisposable
             {
                 st.Vst2?.StopProcessing();
                 st.Vst3?.StopProcessing();
-                if (st.Vst2 != null)
+                if (st.Vst2 != null || st.Vst3 != null)
                 {
-                    try { st.Vst2.CloseEditorFromAnyThread(); st.SaveChunk(); } catch { }
+                    try { st.Vst2?.CloseEditorFromAnyThread(); st.SaveChunk(); } catch { }
                 }
                 st.Dispose();
             }
@@ -1229,6 +1260,8 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                         DisposeStages();
                         return (false, $"{st.NodeName}: {loadErr}");
                     }
+                    if (!string.IsNullOrWhiteSpace(st.InitialChunk))
+                        st.Vst3.SetStateBase64(st.InitialChunk);
                 }
             }
 
@@ -1380,7 +1413,10 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                 {
                     Marshal.Copy(floatFmtBytes, 0, floatFmtPtr, floatFmtBytes.Length);
 
-                    long bufferHns = 25 * HnsPerMs; // 25ms shared buffer — stable & responsive
+                    int prefMs = _stages[0].PreferredBufferFrames > 0
+                        ? (int)Math.Clamp(Math.Round(_stages[0].PreferredBufferFrames * 1000.0 / Math.Max(8000, targetSr)), 5, 100)
+                        : 25;
+                    long bufferHns = prefMs * HnsPerMs;
                     if (_inIsLoopback)
                     {
                         // Microsoft WASAPI rule: AUDCLNT_STREAMFLAGS_LOOPBACK MUST use the endpoint's native mix format
@@ -1390,7 +1426,12 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                         capFmtInfo = ParseWaveFormat(capNativeFmtPtr);
                         int hrCap = capClient.Initialize(AudioClientShareMode.Shared, WasapiConstants.AUDCLNT_STREAMFLAGS_LOOPBACK, bufferHns, 0, capNativeFmtPtr, IntPtr.Zero);
                         if (hrCap != 0)
+                        {
+                            if (hrCap == WasapiConstants.AUDCLNT_E_DEVICE_IN_USE)
+                                ReportEndpointBusy(_inEpId, "WASAPI Loopback busy (0x8889000A)");
                             throw new InvalidOperationException(ExplainWasapiError("Loopback Capture", _inName, hrCap));
+                        }
+                        ClearEndpointBusy(_inEpId);
                         capUsesNativeFmt = true;
                     }
                     else
@@ -2047,6 +2088,10 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                         if (joined) st.SaveChunk();
                     }
                     catch { }
+                }
+                else if (st.Vst3 != null && joined)
+                {
+                    try { st.SaveChunk(); } catch { }
                 }
             }
 

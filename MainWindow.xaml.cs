@@ -117,6 +117,26 @@ public partial class MainWindow : Window
                         });
                         _eventWatcher.Start();
                     }
+                    // Optional quiet GitHub update check on startup
+                    if (SettingsService.Current.AutoCheckUpdates)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(3500);
+                            var uRes = await UpdateService.CheckForUpdateAsync();
+                            if (uRes.Ok && uRes.UpdateAvailable)
+                            {
+                                _ = Dispatcher.BeginInvoke(() =>
+                                {
+                                    if (_webReady && WebView.CoreWebView2 != null)
+                                    {
+                                        string uJson = JsonSerializer.Serialize(new { type = "updateInfo", data = uRes }, _jsonOptions);
+                                        WebView.CoreWebView2.PostWebMessageAsJson(uJson);
+                                    }
+                                });
+                            }
+                        });
+                    }
                 }
             };
 
@@ -615,6 +635,7 @@ public partial class MainWindow : Window
                             if (GetOptBool(sd, "showKs") is bool b9) s.ShowKs = b9;
                             if (GetOptBool(sd, "showLoadedApiLinks") is bool b10) s.ShowLoadedApiLinks = b10;
                             if (GetOptBool(sd, "showRouterBridges") is bool b11) s.ShowRouterBridges = b11;
+                            if (GetOptBool(sd, "autoCheckUpdates") is bool b12) s.AutoCheckUpdates = b12;
                             if (sd.TryGetProperty("flowFilter", out var v) && v.ValueKind == JsonValueKind.String) s.FlowFilter = v.GetString() ?? "all";
                             if (sd.TryGetProperty("pollIntervalMs", out v) && v.TryGetInt32(out int ms))
                             {

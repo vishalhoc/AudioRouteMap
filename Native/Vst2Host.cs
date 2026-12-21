@@ -379,6 +379,19 @@ internal sealed unsafe class Vst2Host : IDisposable
         int inCh = Math.Max(2, NumInputs);
         int outCh = Math.Max(2, NumOutputs);
 
+        // Guard >2ch plugins against overrun if a driver delivers a block larger than BlockSize
+        if (frames > BlockSize && (inCh > 2 || outCh > 2))
+        {
+            int pos = 0;
+            while (pos < frames)
+            {
+                int chunk = Math.Min(BlockSize, frames - pos);
+                ProcessStereo(inL + pos, inR + pos, outL + pos, outR + pos, chunk);
+                pos += chunk;
+            }
+            return;
+        }
+
         float** inPtrs = (float**)_inPtrArray;
         float** outPtrs = (float**)_outPtrArray;
 

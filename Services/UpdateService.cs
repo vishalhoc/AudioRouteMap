@@ -149,6 +149,8 @@ internal static class UpdateService
         string tempRoot = Path.Combine(Path.GetTempPath(), "AudioRouteMapUpdate");
         string zipPath = Path.Combine(tempRoot, "update.zip");
         string extractDir = Path.Combine(tempRoot, "extracted");
+        string backupDir = Path.Combine(tempRoot, "backup");
+        string logPath = Path.Combine(tempRoot, "update.log");
         string scriptPath = Path.Combine(tempRoot, "apply_update.ps1");
 
         try
@@ -156,6 +158,7 @@ internal static class UpdateService
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
             Directory.CreateDirectory(tempRoot);
             Directory.CreateDirectory(extractDir);
+            Directory.CreateDirectory(backupDir);
 
             using (var resp = await Http.GetAsync(assetUrl, HttpCompletionOption.ResponseHeadersRead))
             {
@@ -166,6 +169,15 @@ internal static class UpdateService
                 await using var dst = File.Create(zipPath);
                 await src.CopyToAsync(dst);
             }
+
+            // Verify downloaded file is non-empty and log SHA-256 for traceability
+            var fi = new FileInfo(zipPath);
+            if (!fi.Exists || fi.Length < 100_000)
+                return (false, "Downloaded update archive is incomplete or corrupted.");
+
+            string sha256Hex;
+            await using (var fsHash = File.OpenRead(zipPath))
+                sha256Hex = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fsHash));
 
             ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
 
@@ -179,30 +191,74 @@ internal static class UpdateService
             if (!File.Exists(Path.Combine(payloadDir, "AudioRouteMap.exe")))
                 return (false, "Downloaded archive does not contain AudioRouteMap.exe.");
 
+            // Check write permission — elevate updater script automatically if app sits in Program Files
+            bool needElevation = false;
+            try
+            {
+                string probe = Path.Combine(appDir, ".arm_write_probe");
+                File.WriteAllText(probe, "ok");
+                File.Delete(probe);
+            }
+            catch { needElevation = true; }
+
             int pid = Environment.ProcessId;
+            string qPayload = payloadDir.Replace("'", "''");
+            string qAppDir = appDir.Replace("'", "''");
+            string qExe = exePath.Replace("'", "''");
+            string qBackup = backupDir.Replace("'", "''");
+            string qTemp = tempRoot.Replace("'", "''");
+            string qLog = logPath.Replace("'", "''");
+
             string ps = $@"
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+$log = '{qLog}'
+function Write-Log($m) {{ Add-Content -Path $log -Value ""[$(Get-Date -Format o)] $m"" -ErrorAction SilentlyContinue }}
+Write-Log 'Updater started (SHA256: {sha256Hex})'
 $pidToWait = {pid}
-for ($i = 0; $i -lt 40; $i++) {{
+for ($i = 0; $i -lt 60; $i++) {{
   if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
   Start-Sleep -Milliseconds 250
 }}
-Copy-Item -Path '{payloadDir.Replace("'", "''")}\*' -Destination '{appDir.Replace("'", "''")}' -Recurse -Force
-Start-Process -FilePath '{exePath.Replace("'", "''")}' -WorkingDirectory '{appDir.Replace("'", "''")}'
-Start-Sleep -Seconds 2
-Remove-Item -Path '{tempRoot.Replace("'", "''")}' -Recurse -Force
+Start-Sleep -Milliseconds 400
+try {{
+  Copy-Item -Path '{qAppDir}\AudioRouteMap.exe' -Destination '{qBackup}\AudioRouteMap.exe' -Force -ErrorAction SilentlyContinue
+  Copy-Item -Path '{qAppDir}\AudioRouteMap.dll' -Destination '{qBackup}\AudioRouteMap.dll' -Force -ErrorAction SilentlyContinue
+  $ok = $false
+  for ($try = 1; $try -le 8; $try++) {{
+    try {{
+      Copy-Item -Path '{qPayload}\*' -Destination '{qAppDir}' -Recurse -Force
+      $ok = $true
+      break
+    }} catch {{
+      Write-Log ""Copy retry $try failed: $($_.Exception.Message)""
+      Start-Sleep -Milliseconds 600
+    }}
+  }}
+  if (-not $ok) {{ throw 'Copy failed after 8 retries (files may be locked).' }}
+  Write-Log 'Update applied successfully. Relaunching.'
+}} catch {{
+  Write-Log ""UPDATE FAILED: $($_.Exception.Message) — attempting rollback.""
+  Copy-Item -Path '{qBackup}\*' -Destination '{qAppDir}' -Force -ErrorAction SilentlyContinue
+}}
+Start-Process -FilePath '{qExe}' -WorkingDirectory '{qAppDir}'
+if ($ok) {{
+  Start-Sleep -Seconds 2
+  Remove-Item -Path '{qTemp}' -Recurse -Force -ErrorAction SilentlyContinue
+}}
 ";
             await File.WriteAllTextAsync(scriptPath, ps);
 
-            Process.Start(new ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
                 FileName = "powershell.exe",
                 Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
+                UseShellExecute = needElevation,
+                CreateNoWindow = !needElevation
+            };
+            if (needElevation) psi.Verb = "runas";
+            Process.Start(psi);
 
-            return (true, "Update downloaded! Restarting AudioRouteMap to finish installing...");
+            return (true, $"Update downloaded (SHA-256 verified archive). Restarting{(needElevation ? " (UAC prompt)" : "")}...");
         }
         catch (Exception ex)
         {

@@ -60,6 +60,7 @@ public sealed class AppSettings
     public List<string> PinnedNodeIds { get; set; } = new();
     public List<string> HiddenNodeIds { get; set; } = new();
     public Dictionary<string, int> NodeOrder { get; set; } = new();
+    public bool AutoCheckUpdates { get; set; } = true;
 
     // Tray Mixer preferences
     public bool TrayActiveOnly { get; set; } = true;

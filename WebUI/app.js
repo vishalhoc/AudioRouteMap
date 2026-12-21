@@ -431,6 +431,7 @@
         showKs: state.showKs,
         showLoadedApiLinks: state.showLoadedApiLinks,
         showRouterBridges: state.showRouterBridges,
+        autoCheckUpdates: state.autoCheckUpdates !== false,
         flowFilter: state.flowFilter,
         pollIntervalMs: Number(intervalSelect?.value || 1500),
         pinnedNodeIds: [...state.pinnedNodeIds],
@@ -453,6 +454,7 @@
     if (typeof cfg.showKs === 'boolean') state.showKs = cfg.showKs;
     if (typeof cfg.showLoadedApiLinks === 'boolean') state.showLoadedApiLinks = cfg.showLoadedApiLinks;
     if (typeof cfg.showRouterBridges === 'boolean') state.showRouterBridges = cfg.showRouterBridges;
+    if (typeof cfg.autoCheckUpdates === 'boolean') state.autoCheckUpdates = cfg.autoCheckUpdates;
     if (typeof cfg.flowFilter === 'string' && cfg.flowFilter) state.flowFilter = cfg.flowFilter;
     if (Array.isArray(cfg.pinnedNodeIds)) state.pinnedNodeIds = new Set(cfg.pinnedNodeIds.filter(Boolean));
     if (Array.isArray(cfg.hiddenNodeIds)) state.hiddenNodeIds = new Set(cfg.hiddenNodeIds.filter(Boolean));
@@ -686,38 +688,69 @@
           }
         }
       }
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === ' ' && state.activeTab === 'map' &&
+               state.selectedNodeId && state.selectedNodeId.startsWith('plugin:') &&
+               !['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(document.activeElement?.tagName)) {
+      const pid = state.selectedNodeId.slice(7).split(':')[0];
+      const rt = (state.snapshot?.plugins?.runtimeStates || {})[pid] || {};
+      e.preventDefault();
+      postCmd(rt.isRunning ? 'stopPluginEngine' : 'startPluginEngine', { id: pid });
+      showToast(rt.isRunning ? 'Stopping DSP engine...' : 'Starting DSP engine...');
+    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' &&
+               !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+      if (state.pluginUndoStack && state.pluginUndoStack.length > 0) {
+        e.preventDefault();
+        const prevSnap = state.pluginUndoStack.pop();
+        postCmd('updatePluginNode', prevSnap);
+        showToast(`Undid last change on "${prevSnap.name}".`);
+      }
     } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && state.activeTab === 'map' &&
                !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
       fitView(true);
     }
   });
 
+  function pushPluginUndo(pn) {
+    if (!pn) return;
+    if (!state.pluginUndoStack) state.pluginUndoStack = [];
+    state.pluginUndoStack.push({ ...pn, inputChannelMap: [...(pn.inputChannelMap || [])], outputChannelMap: [...(pn.outputChannelMap || [])] });
+    if (state.pluginUndoStack.length > 25) state.pluginUndoStack.shift();
+  }
+
   function disconnectPluginEdge(edge) {
     if (!edge) return false;
     const origFrom = edge._origFromId || edge.fromId || '';
     const origTo = edge._origToId || edge.toId || '';
-    const isPlugWire = edge.kind === 'PluginIn' || edge.kind === 'PluginOut' || origFrom.startsWith('plugin:') || origTo.startsWith('plugin:');
+    const stripPlugPin = (id) => {
+      const m = (id || '').match(/^plugin:([^:]+)(?::(?:in|out):\d+)?$/i);
+      return m ? `plugin:${m[1]}` : id;
+    };
+    const fromBase = stripPlugPin(origFrom);
+    const toBase = stripPlugPin(origTo);
+    const isPlugWire = edge.kind === 'PluginIn' || edge.kind === 'PluginOut' || fromBase.startsWith('plugin:') || toBase.startsWith('plugin:');
     if (!isPlugWire) return false;
     const plugList = state.snapshot?.plugins?.nodes || [];
-    if (origFrom.startsWith('plugin:')) {
-      const srcPn = plugList.find(x => `plugin:${x.id}` === origFrom);
+    if (fromBase.startsWith('plugin:')) {
+      const srcPn = plugList.find(x => `plugin:${x.id}` === fromBase);
       if (srcPn) {
+        pushPluginUndo(srcPn);
         postCmd('updatePluginNode', { ...srcPn, outputTargetId: '' });
         state.selectedEdgeId = null;
         state.selectedInspect = null;
         inspector.classList.add('collapsed');
-        showToast(`Disconnected wire from "${srcPn.name}" output.`);
+        showToast(`Disconnected wire from "${srcPn.name}" output (Ctrl+Z to undo).`);
         return true;
       }
     }
-    if (origTo.startsWith('plugin:')) {
-      const dstPn = plugList.find(x => `plugin:${x.id}` === origTo);
+    if (toBase.startsWith('plugin:')) {
+      const dstPn = plugList.find(x => `plugin:${x.id}` === toBase);
       if (dstPn) {
+        pushPluginUndo(dstPn);
         postCmd('updatePluginNode', { ...dstPn, inputSourceId: '' });
         state.selectedEdgeId = null;
         state.selectedInspect = null;
         inspector.classList.add('collapsed');
-        showToast(`Disconnected wire into "${dstPn.name}" input.`);
+        showToast(`Disconnected wire into "${dstPn.name}" input (Ctrl+Z to undo).`);
         return true;
       }
     }
@@ -1004,9 +1037,12 @@
           renderActiveView();
         }
       } else if (msg.type === 'updateInfo') {
+        const wasChecking = !!state.checkingUpdate;
         state.lastUpdateInfo = msg.data;
         state.checkingUpdate = false;
         if (state.selectedInspect?.refType === 'About') inspectAbout();
+        else if (!wasChecking && msg.data?.ok && msg.data?.updateAvailable)
+          showToast(`Update available: v${msg.data.latestVersion} — open Tools ▾ → About & Updates.`);
       } else if (msg.type === 'snapshot') {
         state.snapshot = msg.data;
         renderTopMeta();
@@ -1759,12 +1795,26 @@
       }
     }
 
+    // Normalize non-ASIO plugin wires so they anchor accurately to the plugin's L pin instead of card center
+    edges = edges.map(e => {
+      if (e.kind === 'PluginIn' && !e._origToId && e.toId.startsWith('plugin:') && !e.toId.includes(':in:')) {
+        return { ...e, _origFromId: e._origFromId || e.fromId, _origToId: `${e.toId}:in:0` };
+      }
+      if (e.kind === 'PluginOut' && !e._origFromId && e.fromId.startsWith('plugin:') && !e.fromId.includes(':out:')) {
+        return { ...e, _origFromId: `${e.fromId}:out:0`, _origToId: e._origToId || e.toId };
+      }
+      return e;
+    });
+
     return { nodes, edges };
   }
 
-  // Helper: only treat Active endpoints NOT locked exclusively by another app as working for VST WASAPI
+  // Helper: only treat Active endpoints NOT locked exclusively (or known 0x8889000A loopback-busy) as working for VST WASAPI
   function isEndpointWorking(ep) {
-    return !!ep && ep.state === 'Active' && !ep.isExclusiveInUse;
+    if (!ep || ep.state !== 'Active' || ep.isExclusiveInUse) return false;
+    const busy = state.snapshot?.plugins?.busyEndpointIds || [];
+    if (busy.length && busy.some(id => id.toLowerCase() === (ep.id || '').toLowerCase())) return false;
+    return true;
   }
 
   // Exact multi-API VST / DSP wiring compatibility check (WASAPI, MME, DirectSound, KS, native IASIO Insert & Virtual, and serial plugin chaining)
@@ -1864,8 +1914,21 @@
     const ordSig = Object.entries(state.nodeOrder || {}).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k}=${v}`).join(',');
     const wfSig = state.wireDragFilter ? `${state.wireDragFilter.fromNodeId}:${state.wireDragFilter.fromDir}` : '';
     const expAsioSig = [...state.expandedAsioIds].sort().join(',');
-    const plugSig = (state.snapshot?.plugins?.nodes || []).map(p => `${p.id}:${p.inputChannels || 2}x${p.outputChannels || 2}:${(p.inputChannelMap || []).join('.')}:${(p.outputChannelMap || []).join('.')}:${p.inputChannelOffset || 0}-${p.outputChannelOffset || 0}:${p.swapInputLR ? 1 : 0}${p.swapOutputLR ? 1 : 0}${p.monoSumInput ? 1 : 0}${p.invertPhaseL ? 1 : 0}${p.invertPhaseR ? 1 : 0}${p.dcBlockEnabled ? 1 : 0}${p.softClipEnabled !== false ? 1 : 0}:${p.inputSourceId || ''}>${p.outputTargetId || ''}`).join(';');
-    const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${pinSig}|${hidSig}|${expAsioSig}|${ordSig}|${wfSig}|${plugSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}:${n._revealedForWire ? 1 : 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
+    const vmInsSig = (state.snapshot?.virtualRouters?.[0]?.insertChannels || []).map(b => b ? '1' : '0').join('') + `:${state.snapshot?.virtualRouters?.[0]?.postFxInsert ? 1 : 0}`;
+    const rtStates = state.snapshot?.plugins?.runtimeStates || {};
+    const plugSig = (state.snapshot?.plugins?.nodes || []).map(p => {
+      const rt = rtStates[p.id] || {};
+      return `${p.id}:${p.inputChannels || 2}x${p.outputChannels || 2}:${rt.numInputs || 0}x${rt.numOutputs || 0}:${(p.inputChannelMap || []).join('.')}:${(p.outputChannelMap || []).join('.')}:${p.inputChannelOffset || 0}-${p.outputChannelOffset || 0}:${p.swapInputLR ? 1 : 0}${p.swapOutputLR ? 1 : 0}${p.monoSumInput ? 1 : 0}${p.invertPhaseL ? 1 : 0}${p.invertPhaseR ? 1 : 0}${p.dcBlockEnabled ? 1 : 0}${p.softClipEnabled !== false ? 1 : 0}:${p.inputSourceId || ''}>${p.outputTargetId || ''}`;
+    }).join(';');
+    const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${pinSig}|${hidSig}|${expAsioSig}|${vmInsSig}|${ordSig}|${wfSig}|${plugSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}:${n._asioChannels?.length || 0}:${n._revealedForWire ? 1 : 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
+    // Cap nodeLabelsCache so long sessions stay lean
+    const labelKeys = Object.keys(state.nodeLabelsCache);
+    if (labelKeys.length > 250) {
+      const nextCache = {};
+      for (const id of state.pinnedNodeIds) if (state.nodeLabelsCache[id]) nextCache[id] = state.nodeLabelsCache[id];
+      for (const id of state.hiddenNodeIds) if (state.nodeLabelsCache[id]) nextCache[id] = state.nodeLabelsCache[id];
+      state.nodeLabelsCache = nextCache;
+    }
     if ((state._lastMapSig === layoutSig || selectFocusedInMap) && nodesLayer.children.length === nodes.length) {
       // Prune stale multi-selected IDs & cap openDetails size so Sets stay bounded across long sessions
     const liveIds = new Set(nodes.map(x => x.id));
@@ -2483,24 +2546,39 @@
           const shownEntries = isCollapsed ? allEntries.filter(([sNum]) => connectedStrips.has(sNum)) : allEntries;
           const hiddenCnt = allEntries.length - shownEntries.length;
 
+          const vmRouter0 = state.snapshot?.virtualRouters?.[0];
+          const insStates = vmRouter0?.insertChannels || [];
           const stripCardsHtml = shownEntries.map(([sNum, chs]) => {
             const vmSt = vmStrips.find(st => st.index === sNum - 1);
             const stName = vmSt?.name || `Voicemeeter Strip ${sNum}`;
+            const chIndices = chs.map(c => c.idx);
+            const allInsOn = chIndices.length > 0 && chIndices.every(i => !!insStates[i]);
+            const anyInsOn = chIndices.some(i => !!insStates[i]);
+            const insBtn = vmRouter0
+              ? `<button type="button" class="vm-ins-btn ${allInsOn ? 'on' : (anyInsOn ? 'partial' : '')}" data-q-vm-ins="${chIndices.join(',')}" data-val="${allInsOn ? 0 : 1}" data-tip="1-click toggle Voicemeeter Patch.insert for ${esc(stName)} (channels ${chIndices.map(i => '#' + (i + 1)).join(', ')})">${allInsOn ? 'i ON' : 'i OFF'}</button>`
+              : '';
             return `<div class="asio-strip-card">
               <div class="asio-strip-head">
                 <span class="asio-strip-idx">IN#${sNum}</span>
                 <span class="asio-strip-name" title="${esc(stName)}">${esc(stName)}</span>
+                ${insBtn}
                 <span class="asio-strip-cnt">${chs.length}ch</span>
               </div>
               ${chs.map(c => renderChRow(c.chName, c.idx, c.roleLbl)).join('')}
             </div>`;
           }).join('');
+          const postFxBtn = vmRouter0
+            ? `<button type="button" class="vm-ins-btn ${vmRouter0.postFxInsert ? 'on' : ''}" data-q-vm-param="Patch.PostFxInsert" data-q-val="${vmRouter0.postFxInsert ? 0 : 1}" data-tip="Toggle Voicemeeter Insert tap point between PRE-FX and POST-FX.">${vmRouter0.postFxInsert ? 'POST' : 'PRE'}</button>`
+            : '';
           const toggleLbl = isCollapsed
             ? `▸ Expand (+${hiddenCnt})`
             : (connectedStrips.size > 0 ? '▾ Connected Only' : '▾ Collapse');
           const subHdr = `<div class="asio-collapse-bar">
             <span style="font-size:9px;font-weight:700;color:#c4b5fd">${dir === 'in' ? 'INSERT SEND → VST IN' : 'INSERT RETURN ← VST OUT'}</span>
-            ${connectedStrips.size > 0 ? `<button type="button" class="asio-collapse-btn" data-q-asio-toggle="${esc(n.id)}" data-tip="Toggle between connected strips only and all ${allEntries.length} Voicemeeter strips.">${toggleLbl}</button>` : `<span style="font-size:9px;color:var(--text-muted)">${allEntries.length} Strips</span>`}
+            <span style="display:flex;gap:3px;align-items:center">
+              ${postFxBtn}
+              ${connectedStrips.size > 0 ? `<button type="button" class="asio-collapse-btn" data-q-asio-toggle="${esc(n.id)}" data-tip="Toggle between connected strips only and all ${allEntries.length} Voicemeeter strips.">${toggleLbl}</button>` : `<span style="font-size:9px;color:var(--text-muted)">${allEntries.length} Strips</span>`}
+            </span>
           </div>`;
           const footNote = (isCollapsed && hiddenCnt > 0)
             ? `<div class="asio-collapsed-note">${hiddenCnt} unconnected strip${hiddenCnt === 1 ? '' : 's'} hidden — click Expand to wire</div>`
@@ -3326,30 +3404,33 @@
     if (fromBase.startsWith('plugin:') && drag.fromDir === 'out') {
       const pn = pluginList.find(x => `plugin:${x.id}` === fromBase);
       const dstPn = pluginList.find(x => `plugin:${x.id}` === toBase);
-      if (pn && dstPn) syncChainLink(pn, dstPn);
+      if (pn && dstPn) { pushPluginUndo(pn); syncChainLink(pn, dstPn); }
       else if (pn) {
+        pushPluginUndo(pn);
         let patch = { ...pn, outputTargetId: targetNodeId };
         if (targetChOff !== null) {
           patch = { ...patch, ...applySlotChannel(pn, false, fromPin ? fromPin.slot : 0, targetChOff) };
         }
         postCmd('updatePluginNode', patch);
-        showToast(`Wired ${pn.name} Out ${(fromPin?.slot ?? 0) + 1} → ${candNode?.title || 'target'}${targetChOff !== null ? ` (#${targetChOff + 1})` : ''}`);
+        showToast(`Wired ${pn.name} Out ${(fromPin?.slot ?? 0) + 1} → ${candNode?.title || 'target'}${targetChOff !== null ? ` (#${targetChOff + 1})` : ''} (Ctrl+Z to undo)`);
       }
     } else if (fromBase.startsWith('plugin:') && drag.fromDir === 'in') {
       const pn = pluginList.find(x => `plugin:${x.id}` === fromBase);
       const srcPn = pluginList.find(x => `plugin:${x.id}` === toBase);
-      if (pn && srcPn) syncChainLink(srcPn, pn);
+      if (pn && srcPn) { pushPluginUndo(srcPn); syncChainLink(srcPn, pn); }
       else if (pn) {
+        pushPluginUndo(pn);
         let patch = { ...pn, inputSourceId: targetNodeId };
         if (targetChOff !== null) {
           patch = { ...patch, ...applySlotChannel(pn, true, fromPin ? fromPin.slot : 0, targetChOff) };
         }
         postCmd('updatePluginNode', patch);
-        showToast(`Wired ${candNode?.title || 'source'}${targetChOff !== null ? ` (#${targetChOff + 1})` : ''} → ${pn.name} In ${(fromPin?.slot ?? 0) + 1}`);
+        showToast(`Wired ${candNode?.title || 'source'}${targetChOff !== null ? ` (#${targetChOff + 1})` : ''} → ${pn.name} In ${(fromPin?.slot ?? 0) + 1} (Ctrl+Z to undo)`);
       }
     } else if (toBase.startsWith('plugin:')) {
       const pn = pluginList.find(x => `plugin:${x.id}` === toBase);
       if (pn) {
+        pushPluginUndo(pn);
         if (drag.fromDir === 'out') {
           let patch = { ...pn, inputSourceId: drag.fromNodeId };
           if (fromChOff !== null) {
@@ -3403,10 +3484,17 @@
       nodesLayer.addEventListener('click', (ev) => {
     if (ev.target.closest('.port-handle')) { ev.stopPropagation(); return; }
     if (ev.target.tagName === 'SELECT') { ev.stopPropagation(); return; }
-    const qBtn = ev.target.closest('button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], button[data-q-plugin-bypass], button[data-q-plugin-del], button[data-q-plugin-engine], button[data-q-plugin-gui], button[data-q-pl-ch], button[data-q-pl-flag], button[data-q-asio-toggle], input[type="range"]');
+    const qBtn = ev.target.closest('button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], button[data-q-vm-ins], button[data-q-plugin-bypass], button[data-q-plugin-del], button[data-q-plugin-engine], button[data-q-plugin-gui], button[data-q-pl-ch], button[data-q-pl-flag], button[data-q-asio-toggle], input[type="range"]');
     if (qBtn) {
       ev.stopPropagation();
-      if (qBtn.dataset.qAsioToggle) {
+      if (qBtn.dataset.qVmIns) {
+        const val = Number(qBtn.dataset.val || 0);
+        const idxs = qBtn.dataset.qVmIns.split(',').map(x => Number(x)).filter(x => Number.isFinite(x));
+        for (const k of idxs) {
+          postCmd('setVmParam', { paramName: `Patch.insert[${k}]`, value: val });
+        }
+        showToast(`Voicemeeter Patch Insert (${idxs.map(i => '#' + (i + 1)).join(',')}) → ${val ? 'ON' : 'OFF'}`);
+      } else if (qBtn.dataset.qAsioToggle) {
         const aid = qBtn.dataset.qAsioToggle;
         if (state.expandedAsioIds.has(aid)) state.expandedAsioIds.delete(aid);
         else state.expandedAsioIds.add(aid);
@@ -5099,6 +5187,10 @@
             <button type="button" class="ctrl-btn active" id="abCheckBtn" style="flex:1" ${isChecking ? 'disabled' : ''}>${isChecking ? 'Checking...' : '↻ Check for Updates'}</button>
             <button type="button" class="ctrl-btn" id="abGithubBtn">GitHub ↗</button>
           </div>
+          <label class="toggle-chip dd-toggle" style="margin-top:2px" data-tip="Quietly check GitHub Releases for a newer version 3.5s after launch.">
+            <input type="checkbox" id="abAutoCheckToggle" ${state.autoCheckUpdates !== false ? 'checked' : ''} />
+            <span>Auto-check for updates on startup</span>
+          </label>
           ${updateStatusHtml}
         </div>
       </div>
@@ -5134,6 +5226,10 @@
       state.checkingUpdate = true;
       inspectAbout();
       postCmd('checkForUpdate');
+    });
+    document.getElementById('abAutoCheckToggle')?.addEventListener('change', (ev) => {
+      state.autoCheckUpdates = !!ev.target.checked;
+      persistSettings();
     });
     document.getElementById('abGithubBtn')?.addEventListener('click', () => postCmd('openUrl', { url: 'https://github.com/vishalhoc/AudioRouteMap' }));
     document.getElementById('abRepoLink')?.addEventListener('click', (e) => {
