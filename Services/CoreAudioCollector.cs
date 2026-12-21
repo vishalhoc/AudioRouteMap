@@ -170,7 +170,7 @@ internal sealed class CoreAudioCollector
     /// Ultra-lightweight collection for System Tray Quick Mixer: zero registry dumps, zero DLL scans,
     /// zero full format probing — minimal RAM & CPU footprint.
     /// </summary>
-    public (List<AudioEndpointInfo> endpoints, List<AudioSessionInfo> sessions) CollectTrayLightweight()
+    public (List<AudioEndpointInfo> endpoints, List<AudioSessionInfo> sessions) CollectTrayLightweight(bool includeDeviceDetails = false)
     {
         var endpoints = new List<AudioEndpointInfo>();
         var sessions = new List<AudioSessionInfo>();
@@ -193,9 +193,12 @@ internal sealed class CoreAudioCollector
                     }
                 }
             }
+            uint stateMask = includeDeviceDetails
+                ? (uint)(DeviceState.Active | DeviceState.Disabled)
+                : (uint)DeviceState.Active;
             foreach (var flow in new[] { EDataFlow.eRender, EDataFlow.eCapture })
             {
-                if (enumerator.EnumAudioEndpoints(flow, (uint)DeviceState.Active, out var col) != 0 || col == null)
+                if (enumerator.EnumAudioEndpoints(flow, stateMask, out var col) != 0 || col == null)
                     continue;
                 try
                 {
@@ -206,15 +209,31 @@ internal sealed class CoreAudioCollector
                         try
                         {
                             dev.GetId(out string id);
+                            dev.GetState(out uint rawState);
+                            string epState = (DeviceState)rawState switch
+                            {
+                                DeviceState.Active => "Active",
+                                DeviceState.Disabled => "Disabled",
+                                DeviceState.NotPresent => "NotPresent",
+                                DeviceState.Unplugged => "Unplugged",
+                                _ => rawState.ToString()
+                            };
                             int braceIdx = id.LastIndexOf('{');
                             string shortGuid = braceIdx >= 0 ? id[braceIdx..] : id;
                             string friendly = id;
+                            string ifaceName = "";
+                            string enumName = "";
                             if (dev.OpenPropertyStore(STGM_READ, out var props) == 0 && props != null)
                             {
                                 try
                                 {
                                     string fn = ReadStringProp(props, AudioConstants.PKEY_Device_FriendlyName);
                                     if (!string.IsNullOrWhiteSpace(fn)) friendly = fn;
+                                    if (includeDeviceDetails)
+                                    {
+                                        ifaceName = ReadStringProp(props, AudioConstants.PKEY_DeviceInterface_FriendlyName);
+                                        enumName = ReadStringProp(props, AudioConstants.PKEY_Device_EnumeratorName);
+                                    }
                                 }
                                 finally { Marshal.ReleaseComObject(props); }
                             }
@@ -224,8 +243,10 @@ internal sealed class CoreAudioCollector
                                 Id = id,
                                 ShortGuid = shortGuid,
                                 DataFlow = flow == EDataFlow.eRender ? "Render" : "Capture",
-                                State = "Active",
+                                State = epState,
                                 FriendlyName = friendly,
+                                InterfaceName = ifaceName,
+                                EnumeratorName = enumName,
                                 IsDefaultConsole = defaults.TryGetValue((flow, ERole.eConsole), out var dc) && dc == id,
                                 IsDefaultMultimedia = defaults.TryGetValue((flow, ERole.eMultimedia), out var dm) && dm == id,
                                 IsDefaultCommunications = defaults.TryGetValue((flow, ERole.eCommunications), out var dcm) && dcm == id
@@ -243,16 +264,22 @@ internal sealed class CoreAudioCollector
                                             .Any(vn => vn.Contains("9e6136e0-57ab-4949-b57a-3627be142855", StringComparison.OrdinalIgnoreCase));
                                 }
                                 catch { }
-                                InspectMicTogglesQuick(dev, ep);
+                                if (epState == "Active")
+                                    InspectMicTogglesQuick(dev, ep);
                             }
 
-                            InspectEndpointVolume(dev, ep);
-                            InspectSessionsLightweight(dev, ep, sessions);
-                            if (!IsBluetoothHandsFree(ep))
+                            if (epState == "Active")
                             {
-                                bool hasActive = sessions.Any(s => s.EndpointId == ep.Id && s.State == "Active");
-                                if (ep.DataFlow == "Render" || hasActive)
-                                    InspectEndpointMeter(dev, ep);
+                                InspectEndpointVolume(dev, ep);
+                                if (includeDeviceDetails)
+                                    InspectAudioClientCached(dev, ep);
+                                InspectSessionsLightweight(dev, ep, sessions);
+                                if (!IsBluetoothHandsFree(ep))
+                                {
+                                    bool hasActive = sessions.Any(s => s.EndpointId == ep.Id && s.State == "Active");
+                                    if (ep.DataFlow == "Render" || hasActive)
+                                        InspectEndpointMeter(dev, ep);
+                                }
                             }
                             endpoints.Add(ep);
                         }

@@ -44,12 +44,13 @@ internal sealed class AudioSnapshotCoordinator
     /// <summary>
     /// Ultra-lightweight snapshot for the System Tray Quick Mixer:
     /// skips graph building, registry dumps, APO scans, legacy APIs, kernel devices, and DLL module inspection.
+    /// When includeDeviceDetails is true (Devices tab active), also includes cached MixFormat/SupportedFormats/Latency and Disabled endpoints.
     /// </summary>
-    public AudioSnapshot CollectTraySnapshot()
+    public AudioSnapshot CollectTraySnapshot(bool includeDeviceDetails = false)
     {
         lock (_sync)
         {
-            var (endpoints, sessions) = _coreAudioCollector.CollectTrayLightweight();
+            var (endpoints, sessions) = _coreAudioCollector.CollectTrayLightweight(includeDeviceDetails);
             var systemConfig = SystemAudioConfigService.Collect();
             return new AudioSnapshot
             {

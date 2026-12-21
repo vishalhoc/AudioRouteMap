@@ -44,6 +44,10 @@ public sealed class AppSettings
     public bool TrayActiveOnly { get; set; } = true;
     public bool TrayHideSelf { get; set; } = true;
     public bool TrayHideSystemSounds { get; set; } = true;
+    public bool TrayOutCollapsed { get; set; }
+    public bool TrayInCollapsed { get; set; }
+    public bool TrayDevOutCollapsed { get; set; }
+    public bool TrayDevInCollapsed { get; set; }
 
     // Phase 2: Plugin & VST Playground (opt-in, default OFF for zero overhead)
     public bool PluginSupportEnabled { get; set; }

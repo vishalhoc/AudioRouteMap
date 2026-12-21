@@ -28,7 +28,7 @@
 
 - **Per-App Output & Input Routing + System Tray Quick Mixer (Ultra-Low ~5 MB Idle RAM)**
   - True tray-only host: closing the Route Map window disposes WebView2 completely, leaving only a single ~5 MB background tray process (`--tray` flag supported).
-  - Left-click the tray icon anytime for a sleek dark floating mixer showing **1 grouped card per app PID** with live gradient peak meters, volume sliders, icon mute toggles, per-app **Output/Input dropdowns**, **separate per-effect bypass icon chips (`APO`, `VC`, `AGC`, `Loud`, `Ex.A`, `Ex.P`, `Raw`)** beneath every app's Output & Input, **Master Out/Mic** controls, **Duck/Mono** footer toggles, and **`Active` / `Hide sys` / `Hide self`** filters.
+  - Left-click the tray icon anytime for a sleek dark floating mixer that **auto-grows up to full screen height** (scrolls only past screen limit) with **two tabs**: **`Apps`** (collapsible Default OUT/MIC & per-app cards with `Collapse all`/`Expand all`, live meters, volume, mute, per-app OUT/IN dropdowns, and separate per-effect chips) and **`Devices`** (collapsible **Output** & **Input** groups with every device expandable to full Routing Map details & controls: role buttons `Device`/`Comms`/`Both`, `Disable`/`Enable`, sample rate/bit depth format picker, latency/dB readout, and per-effect icon chips).
   - Persistent settings saved automatically to `Documents\AudioRouteMap\settings.json` (OneDrive-synced automatically if Windows Documents is redirected).
   - Single-instance enforcement prevents duplicate `AudioRouteMap` processes from appearing on the map.
 
@@ -60,8 +60,8 @@
 
 Download either build from the [**Releases**](../../releases) page:
 
-- **`AudioRouteMap-v1.5.0-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
-- **`AudioRouteMap-v1.5.0-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
+- **`AudioRouteMap-v1.5.1-win-x64-framework-dependent.zip`** — Small (~1 MB). Requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and WebView2 Runtime (pre-installed on Windows 11).
+- **`AudioRouteMap-v1.5.1-win-x64-self-contained.zip`** — Standalone (~68 MB). Includes .NET 8 runtime; no install required (uses Windows WebView2 Runtime).
 
 > **Note:** Click **Run as Admin** inside the app when editing protected `HKLM` settings (MMCSS, VB-Audio registry, Driver `PowerSettings`).
 
