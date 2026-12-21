@@ -549,7 +549,7 @@ internal sealed class AudioGraphBuilder
                 Title = asio.Name,
                 Subtitle = string.IsNullOrEmpty(asio.FileVersion) ? asioDll : $"{asioDll} · v{asio.FileVersion}",
                 Badge = "ASIO",
-                State = "Active",
+                State = (!string.IsNullOrEmpty(asio.DllPath) && System.IO.File.Exists(asio.DllPath)) ? "Active" : "NotPresent",
                 RefType = "Asio",
                 RefId = asio.Name,
                 Metrics = new Dictionary<string, string>
@@ -692,10 +692,13 @@ internal sealed class AudioGraphBuilder
                 ? $"{sess.EndpointName} · Loaded: {mergedApiText}"
                 : sess.EndpointName;
 
+            string wasapiModeLbl = targetEp?.IsExclusiveInUse == true ? "Exclusive/KS"
+                : (targetEp?.SupportsEventDriven == true ? "Shared/Event"
+                : (targetEp?.SupportsEventDriven == false ? "Shared/Timer" : "Shared"));
             if (sess.DataFlow == "Render")
             {
                 AddEdge(appNodeId, wasapiHubId, "Render", apiList, isActive, liveAudio, "SessionToApi");
-                AddEdge(wasapiHubId, $"ep:{sess.EndpointId}", "Render", "Shared/Event", isActive, hubHasLive, "ApiToEndpoint");
+                AddEdge(wasapiHubId, $"ep:{sess.EndpointId}", "Render", wasapiModeLbl, isActive, hubHasLive, "ApiToEndpoint");
 
                 // Also emit transparent Loaded-DLL reference links to matching MME / DirectSound nodes
                 // (tagged "LoadedApiRef" so the UI can explicitly toggle them on/off — never silently discarded!)
@@ -714,7 +717,7 @@ internal sealed class AudioGraphBuilder
             }
             else
             {
-                AddEdge($"ep:{sess.EndpointId}", wasapiHubId, "Capture", "Shared/Event", isActive, hubHasLive, "EndpointToApi");
+                AddEdge($"ep:{sess.EndpointId}", wasapiHubId, "Capture", wasapiModeLbl, isActive, hubHasLive, "EndpointToApi");
                 AddEdge(wasapiHubId, appNodeId, "Capture", apiList, isActive, liveAudio, "ApiToSession");
 
                 if (sess.DetectedAudioApis.Contains("MME", StringComparer.OrdinalIgnoreCase))

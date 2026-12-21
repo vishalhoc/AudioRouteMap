@@ -591,7 +591,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ExportSnapshotJson()
+    private async void ExportSnapshotJson()
     {
         string? rawJson = _latestSnapshotJson;
         if (string.IsNullOrEmpty(rawJson)) return;
@@ -602,13 +602,17 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() == true)
         {
-            using var doc = JsonDocument.Parse(rawJson);
-            var dataEl = doc.RootElement.TryGetProperty("data", out var d) ? d : doc.RootElement;
-            string pretty = JsonSerializer.Serialize(dataEl, new JsonSerializerOptions
+            string targetPath = dlg.FileName;
+            await Task.Run(() =>
             {
-                WriteIndented = true
+                using var doc = JsonDocument.Parse(rawJson);
+                var dataEl = doc.RootElement.TryGetProperty("data", out var d) ? d : doc.RootElement;
+                string pretty = JsonSerializer.Serialize(dataEl, new JsonSerializerOptions
+                {
+                    WriteIndented = true
+                });
+                File.WriteAllText(targetPath, pretty);
             });
-            File.WriteAllText(dlg.FileName, pretty);
         }
     }
 

@@ -895,7 +895,22 @@
     }
     state.selectedNodeId = nodeId;
     renderRoutingMap();
-    zoomToNode(nodeId);
+    // If target node was collapsed inside a DeviceGroup or AppGroup, find its parent card & expand the exact row!
+    let focusId = nodeId;
+    if (!state.nodePositions.has(nodeId) && state._mapNodesById) {
+      for (const [cid, cn] of state._mapNodesById.entries()) {
+        const hitDg = (cn._groupedItems || []).find(it => it.id === nodeId);
+        const hitAg = (cn._groupedApps || []).find(({ node: an }) => an.id === nodeId);
+        if (hitDg || hitAg) {
+          focusId = cid;
+          state.selectedNodeId = null;
+          state.selectedGroupItemId = nodeId;
+          renderRoutingMap();
+          break;
+        }
+      }
+    }
+    zoomToNode(focusId);
     const n = state.snapshot.graph.nodes.find(x => x.id === nodeId);
     if (n) inspectReference(n.refType, n.refId, n);
   }
@@ -1764,7 +1779,10 @@
             ${isRowExp ? `<div class="dev-row-expanded">${buildExpandedDetailsHtml(an)}</div>` : ''}
           </div>`;
         }).join('');
-        return `<div class="node-card dev-group-card ${flowCls} ${sigCls} ${multiCls} ${hasExpRow ? 'has-expanded-row' : (isExpanded ? 'selected' : '')}"
+        const grpHealth = (n._groupedApps || []).some(({ node: an }) => an.healthLevel === 'error') ? 'error'
+          : ((n._groupedApps || []).some(({ node: an }) => an.healthLevel === 'warn') ? 'warn' : '');
+        const grpHCls = grpHealth === 'error' ? 'health-error' : (grpHealth === 'warn' ? 'health-warn' : '');
+        return `<div class="node-card dev-group-card ${flowCls} ${sigCls} ${multiCls} ${grpHCls} ${hasExpRow ? 'has-expanded-row' : (isExpanded ? 'selected' : '')}"
                      data-id="${esc(n.id)}"
                      style="left:${pos.x}px;top:${pos.y}px;min-height:${pos.h}px">
           <div class="node-top">
@@ -1999,13 +2017,21 @@
       const a = state.nodePositions.get(e.fromId);
       const b = state.nodePositions.get(e.toId);
       if (!a || !b) continue;
+      const aEl = elMap.get(e.fromId);
+      const bEl = elMap.get(e.toId);
       const isSameLayer = Math.abs(a.x - b.x) < 10;
       const isRev = a.x > b.x;
       const rowY1 = e._origFromId ? rowAnchorY.get(e._origFromId) : undefined;
       const rowY2 = e._origToId ? rowAnchorY.get(e._origToId) : undefined;
-      const x1 = isSameLayer ? (a.x + a.w) : (isRev ? a.x : a.x + a.w);
+      const aExp = aEl?.classList.contains('selected-expanded') || aEl?.classList.contains('has-expanded-row');
+      const bExp = bEl?.classList.contains('selected-expanded') || bEl?.classList.contains('has-expanded-row');
+      const axL = aExp ? a.x - 25 : a.x;
+      const axR = aExp ? a.x + a.w + 25 : a.x + a.w;
+      const bxL = bExp ? b.x - 25 : b.x;
+      const bxR = bExp ? b.x + b.w + 25 : b.x + b.w;
+      const x1 = isSameLayer ? axR : (isRev ? axL : axR);
       const y1 = rowY1 !== undefined ? rowY1 : (startPortY.get(e.id) ?? (a.y + a.h / 2));
-      const x2 = isSameLayer ? (b.x + b.w + 2) : (isRev ? b.x + b.w + 2 : b.x - 2);
+      const x2 = isSameLayer ? (bxR + 2) : (isRev ? (bxR + 2) : (bxL - 2));
       const y2 = rowY2 !== undefined ? rowY2 : (endPortY.get(e.id) ?? (b.y + b.h / 2));
       const hasOpposite = (pairDirs.get(pairKey(e.fromId, e.toId))?.size || 0) > 1;
       const arcOff = hasOpposite ? (isRev ? 18 : -18) : 0;
@@ -2085,11 +2111,9 @@
   let wireDragState = null;
 
   function clearWireDragPreview() {
+    clearActiveDrop();
     wireLabelsSvg.querySelector('.wire-drag-preview')?.remove();
     nodesLayer.classList.remove('wiring-active');
-    nodesLayer.querySelectorAll('.drop-ready, .drop-ready-row').forEach(el => {
-      el.classList.remove('drop-ready', 'drop-ready-row');
-    });
     wireDragState = null;
   }
 
@@ -2139,6 +2163,13 @@
     }
   });
 
+  let activeDropEl = null;
+  function clearActiveDrop() {
+    if (activeDropEl) {
+      activeDropEl.classList.remove('drop-ready', 'drop-ready-row');
+      activeDropEl = null;
+    }
+  }
   window.addEventListener('mousemove', (ev) => {
     if (!wireDragState) return;
     const pt = clientToWorld(ev.clientX, ev.clientY);
@@ -2147,16 +2178,24 @@
     const d = `M ${wireDragState.startX} ${wireDragState.startY} C ${wireDragState.startX + dir * dx} ${wireDragState.startY}, ${pt.x - dir * dx} ${pt.y}, ${pt.x} ${pt.y}`;
     wireLabelsSvg.querySelector('.wire-drag-preview')?.setAttribute('d', d);
 
-    nodesLayer.querySelectorAll('.drop-ready, .drop-ready-row').forEach(el => {
-      el.classList.remove('drop-ready', 'drop-ready-row');
-    });
     const underEl = document.elementFromPoint(ev.clientX, ev.clientY);
     const underRow = underEl?.closest?.('[data-row-node-id]');
     const under = underEl?.closest?.('.node-card');
+    let nextDrop = null;
+    let nextCls = '';
     if (underRow && underRow.dataset.rowNodeId !== wireDragState.fromNodeId) {
-      underRow.classList.add('drop-ready-row');
-    } else if (under && under.dataset.id !== wireDragState.cardId) {
-      under.classList.add('drop-ready');
+      nextDrop = underRow;
+      nextCls = 'drop-ready-row';
+    } else if (under && under.dataset.id !== wireDragState.cardId && !under.classList.contains('dev-group-card')) {
+      nextDrop = under;
+      nextCls = 'drop-ready';
+    }
+    if (nextDrop !== activeDropEl) {
+      clearActiveDrop();
+      if (nextDrop) {
+        nextDrop.classList.add(nextCls);
+        activeDropEl = nextDrop;
+      }
     }
   });
 
@@ -2240,7 +2279,8 @@
       if (pn) postCmd('updatePluginNode', { ...pn, gainDb: Number(t.value) });
     }
   });
-  nodesLayer.addEventListener('click', (ev) => {
+      nodesLayer.addEventListener('click', (ev) => {
+    if (ev.target.closest('.port-handle')) { ev.stopPropagation(); return; }
     if (ev.target.tagName === 'SELECT') { ev.stopPropagation(); return; }
     const qBtn = ev.target.closest('button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], button[data-q-plugin-bypass], button[data-q-plugin-del], button[data-q-plugin-engine], button[data-q-plugin-gui], input[type="range"]');
     if (qBtn) {
@@ -2379,7 +2419,7 @@
     if (nextEl === el) return;
     clearTimeout(hoverDelayTimer);
     hoverDelayTimer = null;
-    if (!nextEl && state.hoverNodeId !== null) {
+    if (state.hoverNodeId === el.dataset.id) {
       state.hoverNodeId = null;
       updateHighlightClasses(state._mapAdj);
     }
@@ -3647,12 +3687,16 @@
           </div>
         </div>`;
     restoreInspectorScroll(inspKey);
-    document.getElementById('healthFixAllBtn')?.addEventListener('click', () => {
+    document.getElementById('healthFixAllBtn')?.addEventListener('click', async (ev) => {
       if (!uniqueFixes.length) return;
-      uniqueFixes.forEach((fx, i) => {
-        setTimeout(() => postCmd(fx.cmd, fx.payload), i * 80);
-      });
-      showToast(`Applying ${uniqueFixes.length} auto-fix(es)...`);
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Fixing…';
+      for (const fx of uniqueFixes) {
+        postCmd(fx.cmd, fx.payload);
+        await new Promise(r => setTimeout(r, 120));
+      }
+      showToast(`Applied ${uniqueFixes.length} auto-fix(es).`);
     });
     document.getElementById('healthBulkAlignBtn')?.addEventListener('click', () => {
       state.selectedMultiIds.clear();
@@ -3876,6 +3920,7 @@
         <button type="button" class="ctrl-btn raw-mic-btn" id="osRawMicAllBtn" data-tip="Apply Raw Mic Mode to ALL active microphones: Disable SysFx &amp; Voice Clarity, disable Ducking, enable Exclusive Bypass (Ex.A + Priority), and disable HW AGC/Loudness if exposed.">Bypass All Active Mics (Raw Mic Mode)</button>
         <button type="button" class="ctrl-btn ${sc.startupEnabled ? 'active' : ''}" id="osStartupBtn" data-tip="Automatically launch AudioRouteMap quietly in the System Tray (~4.5 MB RAM) when Windows starts.">${sc.startupEnabled ? 'Startup: ON (Tray)' : 'Startup: OFF'}</button>
         <button type="button" class="ctrl-btn" id="osRestartAudiosrvBtn" data-tip="Restart Windows Audio service (Audiosrv) — Admin required.">Restart Audiosrv</button>
+        <button type="button" class="ctrl-btn" id="osRestartBuilderBtn" data-tip="Restart Windows Audio Endpoint Builder service (Admin required).">Restart EndpointBuilder</button>
       </div>
       <div class="insp-group">
         <div class="insp-group-title">User Audio Policy (HKCU · No Admin Needed)</div>
@@ -3930,6 +3975,10 @@
     document.getElementById('osRestartAudiosrvBtn')?.addEventListener('click', () => {
       if (confirm('Restart Windows Audio Service (Audiosrv)? Audio will briefly cut out for 1–2 seconds.'))
         postCmd('restartAudioService', { serviceName: 'Audiosrv' });
+    });
+    document.getElementById('osRestartBuilderBtn')?.addEventListener('click', () => {
+      if (confirm('Restart AudioEndpointBuilder? Windows will re-enumerate all audio devices.'))
+        postCmd('restartAudioService', { serviceName: 'AudioEndpointBuilder' });
     });
     document.getElementById('sysDuckSaveBtn')?.addEventListener('click', () => {
       postCmd('setSystemAudio', { setting: 'ducking', value: String(document.getElementById('sysDuckSelect').value) });
@@ -5022,8 +5071,8 @@
       const inPct = Math.min(100, Math.round((rt.inputPeak || 0) * 100));
       const outPct = Math.min(100, Math.round((rt.outputPeak || 0) * 100));
       const stClass = isRun ? 'ok' : (rt.status === 'ERROR' ? 'err' : 'warn');
-      const stMsg = isRun
-        ? `LIVE DSP · ${rt.sampleRate} Hz · ${rt.latencyMs} ms · ${rt.cpuPct}% CPU`
+        const stMsg = isRun
+        ? `LIVE DSP · ${rt.sampleRate} Hz · ${rt.latencyMs} ms · ${rt.cpuPct}% CPU${rt.xruns ? ` · ${rt.xruns} xruns` : ''}`
         : (rt.status === 'ERROR'
           ? (rt.error || 'Engine error')
           : (isVst3 ? 'VST3 discovery-only. Add the VST2 (.dll) build for live processing.' : 'Engine stopped — press ▶ Start Engine to process real audio.'));

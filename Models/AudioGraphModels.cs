@@ -42,6 +42,7 @@ public sealed class PluginRuntimeState
     public int BufferFrames { get; set; }
     public double LatencyMs { get; set; }
     public double CpuPct { get; set; }
+    public int Xruns { get; set; }
     public bool HasEditor { get; set; }
     public bool IsEditorOpen { get; set; }
     public int NumInputs { get; set; }

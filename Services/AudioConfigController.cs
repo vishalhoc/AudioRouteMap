@@ -72,6 +72,7 @@ internal sealed class AudioConfigController
             }
             finally { Marshal.ReleaseComObject(dev); }
         }
+        catch (Exception ex) { return (false, ex.Message); }
         finally { Marshal.ReleaseComObject(enumerator); }
     }
 
@@ -594,11 +595,7 @@ internal sealed class AudioConfigController
         steps.Add(rEx.ok ? "Excl Bypass: Ready" : $"Excl: failed ({rEx.message})");
         if (rEx.ok) anyOk = true;
 
-        // 3. Disable Windows Communications Ducking
-        var rDuck = SystemAudioConfigService.SetDucking(3);
-        steps.Add(rDuck.ok ? "Ducking: OFF" : $"Ducking: failed");
-
-        // 4. Disable Hardware KS Auto-Gain Control (AGC) if exposed by mic topology
+        // 3. Hardware KS Auto-Gain Control (AGC) if exposed by mic topology (global ducking kept separate for per-mic calls!)
         var rAgc = SetMicAgcEnabled(endpointId, false);
         if (rAgc.ok)
         {
@@ -614,12 +611,16 @@ internal sealed class AudioConfigController
             steps.Add($"HW AGC: {rAgc.message}");
         }
 
-        // 5. Disable Hardware KS Loudness if exposed
+        // 4. Disable Hardware KS Loudness if exposed
         var rLoud = SetMicLoudnessEnabled(endpointId, false);
         if (rLoud.ok)
         {
             steps.Add("HW Loudness: OFF");
             anyOk = true;
+        }
+        else if (rLoud.message.Contains("not exposed", StringComparison.OrdinalIgnoreCase))
+        {
+            steps.Add("HW Loudness: N/A");
         }
 
         return (anyOk, "Raw Mic Mode applied — " + string.Join(" · ", steps));

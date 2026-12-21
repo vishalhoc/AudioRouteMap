@@ -388,6 +388,11 @@ public partial class TrayMixerWindow : Window
         return false;
     }
 
+    private static readonly SolidColorBrush BrushLive = Freeze(Rgb(52, 211, 153));
+    private static readonly SolidColorBrush BrushCyan = Freeze(Rgb(56, 189, 248));
+    private static readonly SolidColorBrush BrushDim = Freeze(Rgb(148, 163, 184));
+    private static readonly SolidColorBrush BrushIdle = Freeze(Rgb(71, 85, 105));
+    private static SolidColorBrush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
     private static SolidColorBrush Rgb(byte r, byte g, byte b) => new(Color.FromRgb(r, g, b));
     private static SolidColorBrush Argb(byte a, byte r, byte g, byte b) => new(Color.FromArgb(a, r, g, b));
 
@@ -490,12 +495,15 @@ public partial class TrayMixerWindow : Window
         var violet = Color.FromRgb(167, 139, 250);
 
         target.Children.Clear();
-        bool apoOn = ep.DisableSysFx != true;
+        bool hasAnyApo = ep.HasStandardApos || ep.HasCompositeApos || ep.HasOffloadApos || ep.HasVoiceClarityApo || (ep.ApoPipeline?.Stages?.Count ?? 0) > 0;
+        bool apoOn = hasAnyApo && ep.DisableSysFx != true;
         if (ep.dataFlowEquals("Render"))
         {
             target.Children.Add(MakeEffectChip(ICO_SPARK, "APO",
-                $"[{ep.FriendlyName}] APO / SysFx: {(apoOn ? "ON" : "OFF (Bypassed)")} — click to toggle Disable_SysFx",
-                apoOn, amber, () => _ = RunAndRefresh(() => _config.SetSysFxEnabled(ep.Id, !apoOn))));
+                hasAnyApo
+                    ? $"[{ep.FriendlyName}] APO / SysFx: {(apoOn ? "ON" : "OFF (Bypassed)")} — click to toggle Disable_SysFx"
+                    : $"[{ep.FriendlyName}] No APOs registered on this endpoint (Disable_SysFx: {(ep.DisableSysFx == true ? "1" : "0")}) — click to toggle",
+                hasAnyApo ? apoOn : (bool?)null, amber, () => _ = RunAndRefresh(() => _config.SetSysFxEnabled(ep.Id, !(ep.DisableSysFx != true)))));
             target.Children.Add(MakeEffectChip(ICO_LOCK, "Ex.A",
                 $"[{ep.FriendlyName}] Allow Exclusive Mode (Ex.A): {(ep.AllowExclusiveMode ? "ON" : "OFF")} — lets apps bypass audiodg.exe",
                 ep.AllowExclusiveMode, cyan, () => _ = RunAndRefresh(() => _config.SetExclusiveMode(ep.Id, !ep.AllowExclusiveMode, null))));
@@ -515,8 +523,10 @@ public partial class TrayMixerWindow : Window
         {
             bool hasVc = ep.HasVoiceClarityApo;
             target.Children.Add(MakeEffectChip(ICO_SPARK, "APO",
-                $"[{ep.FriendlyName}] Mic APO / SysFx: {(apoOn ? "ON" : "OFF (Bypassed)")} — click to toggle",
-                apoOn, amber, () => _ = RunAndRefresh(() => _config.SetSysFxEnabled(ep.Id, !apoOn))));
+                hasAnyApo
+                    ? $"[{ep.FriendlyName}] Mic APO / SysFx: {(apoOn ? "ON" : "OFF (Bypassed)")} — click to toggle"
+                    : $"[{ep.FriendlyName}] No APOs registered on this mic",
+                hasAnyApo ? apoOn : (bool?)null, amber, () => _ = RunAndRefresh(() => _config.SetSysFxEnabled(ep.Id, !(ep.DisableSysFx != true)))));
             target.Children.Add(MakeEffectChip(ICO_VC, "VC",
                 hasVc ? $"[{ep.FriendlyName}] Win11 Voice Clarity: {(apoOn ? "ON" : "OFF")} (toggles Disable_SysFx — all APOs on this mic)" : "Voice Clarity not registered on this mic",
                 hasVc ? apoOn : null, amber, () => _ = RunAndRefresh(() => _config.SetSysFxEnabled(ep.Id, !apoOn))));
@@ -670,9 +680,9 @@ public partial class TrayMixerWindow : Window
                             UpdateMuteIconButton(w.MuteBtn, s.IsMuted);
                             w.MeterBar.Width = PeakToWidth(s.PeakLevel, Math.Max(160, ActualWidth - 52));
                             bool live = s.PeakLevel > 0.00005f;
-                            w.LiveDot.Fill = live ? Rgb(52, 211, 153) : (s.State == "Active" ? Rgb(56, 189, 248) : Rgb(71, 85, 105));
+                            w.LiveDot.Fill = live ? BrushLive : (s.State == "Active" ? BrushCyan : BrushIdle);
                             w.StateText.Text = live ? "LIVE" : s.State.ToUpperInvariant();
-                            w.StateText.Foreground = live ? Rgb(52, 211, 153) : Rgb(148, 163, 184);
+                            w.StateText.Foreground = live ? BrushLive : BrushDim;
                         }
                     }
                 }

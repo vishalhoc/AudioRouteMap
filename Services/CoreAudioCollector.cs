@@ -15,6 +15,8 @@ internal sealed class CoreAudioCollector
     private readonly ApoRegistryCollector _apoCollector;
     private readonly Dictionary<string, (EndpointLatencyInfo latency, List<SupportedAudioFormat> formats, bool? spatial)> _staticClientCache =
         new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<uint, (long tickMs, string procName, string exePath, List<string> apis, List<string> mods)> _procScanCache = new();
+    private const long ProcScanTtlMs = 15_000;
 
     public CoreAudioCollector(ApoRegistryCollector apoCollector)
     {
@@ -1031,15 +1033,29 @@ internal sealed class CoreAudioCollector
 
                         if (pid > 0)
                         {
-                            try
+                            long nowMs = Environment.TickCount64;
+                            if (_procScanCache.TryGetValue(pid, out var cachedProc) && (nowMs - cachedProc.tickMs) < ProcScanTtlMs)
                             {
-                                using var p = Process.GetProcessById((int)pid);
-                                procName = isSys ? $"System Sounds ({p.ProcessName})" : p.ProcessName;
+                                procName = isSys ? $"System Sounds ({cachedProc.procName})" : cachedProc.procName;
+                                exePath = cachedProc.exePath;
+                                detectedApis = cachedProc.apis;
+                                loadedMods = cachedProc.mods;
                             }
-                            catch { }
-
-                            exePath = ProcessInspector.TryGetExePath((int)pid);
-                            (detectedApis, loadedMods) = ProcessInspector.InspectAudioModules((int)pid);
+                            else
+                            {
+                                string rawProc = $"PID {pid}";
+                                try
+                                {
+                                    using var p = Process.GetProcessById((int)pid);
+                                    rawProc = p.ProcessName;
+                                }
+                                catch { }
+                                exePath = ProcessInspector.TryGetExePath((int)pid);
+                                (detectedApis, loadedMods) = ProcessInspector.InspectAudioModules((int)pid);
+                                if (_procScanCache.Count > 256) _procScanCache.Clear();
+                                _procScanCache[pid] = (nowMs, rawProc, exePath, detectedApis, loadedMods);
+                                procName = isSys ? $"System Sounds ({rawProc})" : rawProc;
+                            }
                         }
                         else
                         {

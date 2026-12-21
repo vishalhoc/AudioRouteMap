@@ -940,6 +940,15 @@ table.data-table td.empty-row { text-align: center; color: var(--text-muted); pa
 .dim { color: var(--text-dim); }
 
 /* Inspector Drawer */
+.inspector,
+.inspector *,
+.kv-val,
+.table-wrap td {
+  user-select: text;
+}
+.inspector button {
+  user-select: none;
+}
 .inspector {
   width: 400px;
   flex-shrink: 0;

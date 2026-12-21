@@ -368,6 +368,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
         private int _bufferFrames = DefaultBlockFrames;
         private double _latencyMs;
         private double _cpuPct;
+        private int _xruns;
         private string _lastError = "";
 
         private Thread? _thread;
@@ -522,6 +523,7 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                 BufferFrames = _bufferFrames,
                 LatencyMs = Math.Round(_latencyMs, 1),
                 CpuPct = Math.Round(_cpuPct, 2),
+                Xruns = Volatile.Read(ref _xruns),
                 HasEditor = _vstHost?.HasEditor ?? false,
                 NumInputs = _vstHost?.NumInputs ?? 2,
                 NumOutputs = _vstHost?.NumOutputs ?? 2,
@@ -716,7 +718,10 @@ internal sealed unsafe class VstAudioEngine : IDisposable
                     int available = _writePos - _readPos;
                     int maxQueued = Math.Max((int)renBufFrames * 2, 2048);
                     if (available > maxQueued)
+                    {
                         _readPos = _writePos - (int)renBufFrames;
+                        Interlocked.Increment(ref _xruns);
+                    }
 
                     // 2. Render frames through VST2 / Built-in DSP
                     if (renClient.GetCurrentPadding(out uint padding) == 0)

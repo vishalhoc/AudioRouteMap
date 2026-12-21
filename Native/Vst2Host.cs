@@ -502,6 +502,7 @@ internal sealed unsafe class Vst2Host : IDisposable
             var form = new Forms.Form
             {
                 Text = $"{title} — AudioRouteMap VST2 Live",
+                AutoScaleMode = Forms.AutoScaleMode.None,
                 FormBorderStyle = Forms.FormBorderStyle.FixedDialog,
                 MaximizeBox = false,
                 StartPosition = Forms.FormStartPosition.CenterScreen,
