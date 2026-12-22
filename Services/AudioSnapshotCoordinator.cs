@@ -98,7 +98,7 @@ internal sealed class AudioSnapshotCoordinator
                 using var id = WindowsIdentity.GetCurrent();
                 isElevated = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("AudioSnapshotCoordinator#1", ex); }
 
             var snapshot = new AudioSnapshot
             {

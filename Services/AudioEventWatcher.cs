@@ -84,7 +84,7 @@ internal sealed class AudioEventWatcher : IMMNotificationClient, IDisposable
                         sendFull = _pendingFull;
                         _pendingFull = false;
                     }
-                    try { _onChanged(sendFull); } catch { }
+                    try { _onChanged(sendFull); } catch (Exception ex) { AppLog.Trace("AudioEventWatcher#1", ex); }
                 }, null, 180, Timeout.Infinite);
             }
             else
@@ -131,14 +131,14 @@ internal sealed class AudioEventWatcher : IMMNotificationClient, IDisposable
         {
             if (_callbackUnk != IntPtr.Zero)
             {
-                try { _enumerator.UnregisterEndpointNotificationCallback(_callbackUnk); } catch { }
+                try { _enumerator.UnregisterEndpointNotificationCallback(_callbackUnk); } catch (Exception ex) { AppLog.Trace("AudioEventWatcher#2", ex); }
             }
-            try { Marshal.ReleaseComObject(_enumerator); } catch { }
+            try { Marshal.ReleaseComObject(_enumerator); } catch (Exception ex) { AppLog.Trace("AudioEventWatcher#3", ex); }
             _enumerator = null;
         }
         if (_callbackUnk != IntPtr.Zero)
         {
-            try { Marshal.Release(_callbackUnk); } catch { }
+            try { Marshal.Release(_callbackUnk); } catch (Exception ex) { AppLog.Trace("AudioEventWatcher#4", ex); }
             _callbackUnk = IntPtr.Zero;
         }
     }

@@ -1009,7 +1009,7 @@ internal sealed class AudioConfigController
             }
             finally { Marshal.ReleaseComObject(pc); }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("AudioConfigController#1", ex); }
         return 2;
     }
 }

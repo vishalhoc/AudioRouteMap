@@ -39,7 +39,6 @@ public sealed class PluginNodeConfig
     public List<int> OutputChannelMap { get; set; } = new(); // Explicit per-slot output channel indices
     public string ChunkBase64 { get; set; } = "";    // Saved VST2 opaque chunk / param snapshot
     public bool AutoStartEngine { get; set; }
-    public Dictionary<string, float> Parameters { get; set; } = new();
 }
 
 public sealed class AppSettings
@@ -61,6 +60,18 @@ public sealed class AppSettings
     public List<string> HiddenNodeIds { get; set; } = new();
     public Dictionary<string, int> NodeOrder { get; set; } = new();
     public bool AutoCheckUpdates { get; set; } = true;
+
+    // General, Appearance & Behavior settings
+    public string Theme { get; set; } = "dark"; // dark | light | system
+    public bool CloseToTray { get; set; } = true;
+    public bool AutoStartTrayOnly { get; set; } = true;
+    public bool ConfirmBeforeDelete { get; set; } = true;
+    public bool CompactNodeCards { get; set; }
+    public bool AutoFitOnFirstLoad { get; set; } = true;
+    public bool ShowEdgeAnimations { get; set; } = true;
+    public bool SmoothZoom { get; set; } = true;
+    public bool ShowTooltips { get; set; } = true;
+    public bool DiagnosticLogging { get; set; }
 
     // Tray Mixer preferences
     public bool TrayActiveOnly { get; set; } = true;
@@ -113,6 +124,7 @@ internal static class SettingsService
                     if (loaded != null)
                     {
                         Current = loaded;
+                        AppLog.Enabled = loaded.DiagnosticLogging;
                         return Current;
                     }
                 }
@@ -122,7 +134,7 @@ internal static class SettingsService
                 // Transient lock (e.g. OneDrive sync): NEVER overwrite existing settings.json!
                 return Current ?? new AppSettings();
             }
-            catch
+            catch (Exception ex)
             {
                 // Preserve corrupt file for recovery instead of silently wiping it
                 try
@@ -130,7 +142,8 @@ internal static class SettingsService
                     if (File.Exists(SettingsFilePath))
                         File.Copy(SettingsFilePath, SettingsFilePath + ".bak", overwrite: true);
                 }
-                catch { }
+                catch (Exception bakEx) { AppLog.Trace("Settings.BackupCorrupt", bakEx); }
+                AppLog.Trace("Settings.Load", ex);
                 Current = new AppSettings();
                 return Current;
             }
@@ -149,13 +162,15 @@ internal static class SettingsService
             {
                 var target = settings ?? Current;
                 Current = target;
+                AppLog.Enabled = target.DiagnosticLogging;
                 Directory.CreateDirectory(SettingsDirectory);
                 string json = JsonSerializer.Serialize(target, _jsonOpts);
                 File.WriteAllText(SettingsFilePath, json);
                 return (true, SettingsFilePath);
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Trace("Settings.Save", ex);
                 return (false, SettingsFilePath);
             }
         }

@@ -21,7 +21,7 @@ internal static class SystemAudioConfigService
                 if (hkcu.GetValue("AccessibilityMonoMixState") is int m) cfg.MonoMixEnabled = m != 0;
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("SystemAudioConfigService#1", ex); }
 
         try
         {
@@ -29,7 +29,7 @@ internal static class SystemAudioConfigService
             if (sysKey?.GetValue("SystemResponsiveness") is int sr)
                 cfg.SystemResponsiveness = sr;
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("SystemAudioConfigService#2", ex); }
 
         cfg.AudioTask = ReadMmcssTask("Audio");
         cfg.ProAudioTask = ReadMmcssTask("Pro Audio");
@@ -51,7 +51,7 @@ internal static class SystemAudioConfigService
             t.SfioPriority = k.GetValue("SFIO Priority")?.ToString() ?? "";
             t.BackgroundOnly = k.GetValue("Background Only")?.ToString() ?? "";
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("SystemAudioConfigService#3", ex); }
         return t;
     }
 

@@ -250,6 +250,7 @@
   trayMixerBtn?.addEventListener('click', () => { closeAllMenus(); postCmd('openTrayMixer'); });
   pluginsBtn?.addEventListener('click', () => { closeAllMenus(); inspectPluginsPlayground(); });
   osTuningBtn?.addEventListener('click', () => { closeAllMenus(); inspectOsTuning(); });
+  document.getElementById('settingsBtn')?.addEventListener('click', () => { closeAllMenus(); inspectSettings(); });
   document.getElementById('aboutBtn')?.addEventListener('click', () => { closeAllMenus(); inspectAbout(); });
   healthIssuesBtn?.addEventListener('click', () => { closeAllMenus(); inspectHealthReport(); });
   document.getElementById('openDriversTabBtn')?.addEventListener('click', () => {
@@ -432,6 +433,16 @@
         showLoadedApiLinks: state.showLoadedApiLinks,
         showRouterBridges: state.showRouterBridges,
         autoCheckUpdates: state.autoCheckUpdates !== false,
+        theme: state.theme || 'dark',
+        closeToTray: state.closeToTray !== false,
+        autoStartTrayOnly: state.autoStartTrayOnly !== false,
+        confirmBeforeDelete: state.confirmBeforeDelete !== false,
+        compactNodeCards: !!state.compactNodeCards,
+        autoFitOnFirstLoad: state.autoFitOnFirstLoad !== false,
+        showEdgeAnimations: state.showEdgeAnimations !== false,
+        smoothZoom: state.smoothZoom !== false,
+        showTooltips: state.showTooltips !== false,
+        diagnosticLogging: !!state.diagnosticLogging,
         flowFilter: state.flowFilter,
         pollIntervalMs: Number(intervalSelect?.value || 1500),
         pinnedNodeIds: [...state.pinnedNodeIds],
@@ -439,6 +450,22 @@
         nodeOrder: state.nodeOrder || {}
       }
     });
+  }
+
+  function applyThemeMode(mode) {
+    const m = (mode || 'dark').toLowerCase();
+    state.theme = m === 'light' || m === 'system' ? m : 'dark';
+    const effLight = state.theme === 'light' || (state.theme === 'system' && window.matchMedia?.('(prefers-color-scheme: light)').matches);
+    document.documentElement.setAttribute('data-theme', effLight ? 'light' : 'dark');
+  }
+  window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => {
+    if (state.theme === 'system') applyThemeMode('system');
+  });
+
+  function applyBehaviorClasses() {
+    document.body.classList.toggle('compact-cards', !!state.compactNodeCards);
+    document.body.classList.toggle('no-edge-anim', state.showEdgeAnimations === false);
+    document.body.classList.toggle('no-tooltips', state.showTooltips === false);
   }
 
   function applyLoadedSettings(cfg) {
@@ -455,6 +482,18 @@
     if (typeof cfg.showLoadedApiLinks === 'boolean') state.showLoadedApiLinks = cfg.showLoadedApiLinks;
     if (typeof cfg.showRouterBridges === 'boolean') state.showRouterBridges = cfg.showRouterBridges;
     if (typeof cfg.autoCheckUpdates === 'boolean') state.autoCheckUpdates = cfg.autoCheckUpdates;
+    if (typeof cfg.theme === 'string') state.theme = cfg.theme;
+    if (typeof cfg.closeToTray === 'boolean') state.closeToTray = cfg.closeToTray;
+    if (typeof cfg.autoStartTrayOnly === 'boolean') state.autoStartTrayOnly = cfg.autoStartTrayOnly;
+    if (typeof cfg.confirmBeforeDelete === 'boolean') state.confirmBeforeDelete = cfg.confirmBeforeDelete;
+    if (typeof cfg.compactNodeCards === 'boolean') state.compactNodeCards = cfg.compactNodeCards;
+    if (typeof cfg.autoFitOnFirstLoad === 'boolean') state.autoFitOnFirstLoad = cfg.autoFitOnFirstLoad;
+    if (typeof cfg.showEdgeAnimations === 'boolean') state.showEdgeAnimations = cfg.showEdgeAnimations;
+    if (typeof cfg.smoothZoom === 'boolean') state.smoothZoom = cfg.smoothZoom;
+    if (typeof cfg.showTooltips === 'boolean') state.showTooltips = cfg.showTooltips;
+    if (typeof cfg.diagnosticLogging === 'boolean') state.diagnosticLogging = cfg.diagnosticLogging;
+    applyThemeMode(state.theme);
+    applyBehaviorClasses();
     if (typeof cfg.flowFilter === 'string' && cfg.flowFilter) state.flowFilter = cfg.flowFilter;
     if (Array.isArray(cfg.pinnedNodeIds)) state.pinnedNodeIds = new Set(cfg.pinnedNodeIds.filter(Boolean));
     if (Array.isArray(cfg.hiddenNodeIds)) state.hiddenNodeIds = new Set(cfg.hiddenNodeIds.filter(Boolean));
@@ -1031,7 +1070,12 @@
           if (vh) vh.textContent = `v${msg.appVersion}`;
         }
         if (msg.appFlavor) state.appFlavor = msg.appFlavor;
+        if (typeof msg.path === 'string') state.settingsPath = msg.path;
+        if (typeof msg.logPath === 'string') state.diagLogPath = msg.logPath;
+        if (typeof msg.startupEnabled === 'boolean') state.startupEnabled = msg.startupEnabled;
+        if (typeof msg.startupTrayOnly === 'boolean') state.startupTrayOnly = msg.startupTrayOnly;
         applyLoadedSettings(msg.data);
+        if (state.selectedInspect?.refType === 'Settings') inspectSettings();
         if (state.snapshot) {
           renderTopMeta();
           renderActiveView();
@@ -5134,6 +5178,131 @@
     inspBody.querySelectorAll('[data-pl-del]').forEach(b => b.addEventListener('click', () => {
       postCmd('removePluginNode', { id: b.dataset.plDel });
     }));
+  }
+
+  function inspectSettings() {
+    state.selectedInspect = { refType: 'Settings', refId: 'settings' };
+    inspector.classList.remove('collapsed');
+    clearDirtyInspector();
+    inspKicker.textContent = 'PREFERENCES';
+    inspTitle.textContent = 'Settings';
+
+    const curTheme = (state.theme || 'dark').toLowerCase();
+    const rowSwitch = (id, title, desc, checked) => `
+      <div class="settings-row">
+        <div class="settings-row-info">
+          <div class="settings-row-title">${title}</div>
+          <div class="settings-row-desc">${desc}</div>
+        </div>
+        <input type="checkbox" class="settings-switch" id="${id}" ${checked ? 'checked' : ''} />
+      </div>`;
+
+    inspBody.innerHTML = `
+      <div class="insp-group">
+        <div class="insp-group-title">Appearance</div>
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-title">Theme</div>
+            <div class="settings-row-desc">Applies instantly to the Map, Inspector, Titlebar, and Tray Quick Mixer.</div>
+          </div>
+          <div class="settings-seg" id="setThemeSeg">
+            <button type="button" data-theme-val="dark" class="${curTheme === 'dark' ? 'active' : ''}">Dark</button>
+            <button type="button" data-theme-val="light" class="${curTheme === 'light' ? 'active' : ''}">Light</button>
+            <button type="button" data-theme-val="system" class="${curTheme === 'system' ? 'active' : ''}">System</button>
+          </div>
+        </div>
+        ${rowSwitch('setCompactCards', 'Compact Node Cards', 'Tighter padding and labels to fit more audio nodes on screen.', !!state.compactNodeCards)}
+        ${rowSwitch('setEdgeAnim', 'Signal Wire Animations', 'Animate active audio flow along connecting wires.', state.showEdgeAnimations !== false)}
+        ${rowSwitch('setSmoothZoom', 'Smooth Camera Zoom', 'Animate pan &amp; zoom transitions when focusing nodes.', state.smoothZoom !== false)}
+        ${rowSwitch('setTooltips', 'Hover Tooltips', 'Show explanatory tooltips when hovering controls.', state.showTooltips !== false)}
+      </div>
+
+      <div class="insp-group">
+        <div class="insp-group-title">Startup &amp; System Tray</div>
+        ${rowSwitch('setStartupEnabled', 'Run at Windows Startup', 'Adds AudioRouteMap to HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run.', !!state.startupEnabled)}
+        ${rowSwitch('setStartupTrayOnly', 'Start Only in System Tray', 'Launches silently in the tray (--tray) without opening the main window on sign-in.', !!state.startupTrayOnly)}
+        ${rowSwitch('setCloseToTray', 'Close Window to System Tray', 'Closing the main window frees WebView2 RAM (~40–60 MB) and keeps the tray mixer active. Disable to exit completely.', state.closeToTray !== false)}
+        ${rowSwitch('setAutoCheckUpdates', 'Auto-Check GitHub Updates', 'Quietly check for newer releases shortly after launch.', state.autoCheckUpdates !== false)}
+      </div>
+
+      <div class="insp-group">
+        <div class="insp-group-title">Map &amp; Safety</div>
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-title">Default Polling Interval</div>
+            <div class="settings-row-desc">How often meters, sessions, and volumes refresh live.</div>
+          </div>
+          <select id="setPollSel">
+            <option value="750" ${Number(intervalSelect?.value) === 750 ? 'selected' : ''}>0.75s (Fast)</option>
+            <option value="1500" ${Number(intervalSelect?.value) === 1500 || !intervalSelect?.value ? 'selected' : ''}>1.5s (Balanced)</option>
+            <option value="3000" ${Number(intervalSelect?.value) === 3000 ? 'selected' : ''}>3s (Low CPU)</option>
+            <option value="5000" ${Number(intervalSelect?.value) === 5000 ? 'selected' : ''}>5s (Minimal)</option>
+          </select>
+        </div>
+        ${rowSwitch('setAutoFit', 'Auto-Fit Graph on Launch', 'Automatically frame the active audio routing map when opened.', state.autoFitOnFirstLoad !== false)}
+        ${rowSwitch('setConfirmDelete', 'Confirm Before Delete', 'Show confirmation prompt before removing VST plugins or nodes.', state.confirmBeforeDelete !== false)}
+        ${rowSwitch('setHideSelf', 'Hide AudioRouteMap (Self)', 'Hide this app’s own sessions from the routing map.', state.hideSelf !== false)}
+        ${rowSwitch('setHideSys', 'Hide System Sounds (PID 0)', 'Declutter Windows system notification audio streams.', state.hideSystemSounds !== false)}
+      </div>
+
+      <div class="insp-group">
+        <div class="insp-group-title">Diagnostics &amp; Data</div>
+        ${rowSwitch('setDiagLog', 'Diagnostic Error Logging', 'Logs non-fatal internal errors to diag.log (0% overhead when OFF).', !!state.diagnosticLogging)}
+        <div class="kv-row" style="margin-top:6px"><div class="kv-k">Settings File</div><div class="kv-v mono" style="font-size:10px;word-break:break-all">${esc(state.settingsPath || 'Documents\\AudioRouteMap\\settings.json')}</div></div>
+        <div class="settings-actions">
+          <button type="button" class="ctrl-btn" id="setOpenFolderBtn">Open Settings Folder</button>
+          <button type="button" class="ctrl-btn" id="setOpenLogBtn">Open Diag Log</button>
+          <button type="button" class="ctrl-btn" id="setResetUiBtn">Reset UI Defaults</button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('setThemeSeg')?.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-theme-val]');
+      if (!b) return;
+      applyThemeMode(b.dataset.themeVal);
+      document.querySelectorAll('#setThemeSeg button').forEach(x => x.classList.toggle('active', x === b));
+      persistSettings();
+      showToast(`Theme set to ${b.dataset.themeVal.toUpperCase()}.`);
+    });
+
+    const bindSw = (id, fn) => document.getElementById(id)?.addEventListener('change', (e) => { fn(e.target.checked); persistSettings(); });
+    bindSw('setCompactCards', v => { state.compactNodeCards = v; applyBehaviorClasses(); renderRoutingMap(); });
+    bindSw('setEdgeAnim', v => { state.showEdgeAnimations = v; applyBehaviorClasses(); });
+    bindSw('setSmoothZoom', v => { state.smoothZoom = v; });
+    bindSw('setTooltips', v => { state.showTooltips = v; applyBehaviorClasses(); });
+    bindSw('setCloseToTray', v => { state.closeToTray = v; });
+    bindSw('setAutoCheckUpdates', v => { state.autoCheckUpdates = v; });
+    bindSw('setAutoFit', v => { state.autoFitOnFirstLoad = v; });
+    bindSw('setConfirmDelete', v => { state.confirmBeforeDelete = v; });
+    bindSw('setHideSelf', v => { state.hideSelf = v; if (hideSelfToggle) hideSelfToggle.checked = v; renderActiveView(); });
+    bindSw('setHideSys', v => { state.hideSystemSounds = v; if (hideSysSoundsToggle) hideSysSoundsToggle.checked = v; renderActiveView(); });
+    bindSw('setDiagLog', v => { state.diagnosticLogging = v; showToast(v ? 'Diagnostic logging enabled.' : 'Diagnostic logging disabled (0 overhead).'); });
+
+    document.getElementById('setStartupEnabled')?.addEventListener('change', (e) => {
+      state.startupEnabled = e.target.checked;
+      postCmd('setStartupEnabled', { enabled: e.target.checked, trayOnly: !!document.getElementById('setStartupTrayOnly')?.checked });
+    });
+    document.getElementById('setStartupTrayOnly')?.addEventListener('change', (e) => {
+      state.autoStartTrayOnly = e.target.checked;
+      state.startupTrayOnly = e.target.checked;
+      persistSettings();
+      if (state.startupEnabled) {
+        postCmd('setStartupEnabled', { enabled: true, trayOnly: e.target.checked });
+      }
+    });
+    document.getElementById('setPollSel')?.addEventListener('change', (e) => {
+      const ms = Number(e.target.value);
+      if (intervalSelect) intervalSelect.value = String(ms);
+      postCmd('setAutoRefresh', { enabled: !state.paused, intervalMs: ms });
+      persistSettings();
+      showToast(`Polling interval set to ${ms / 1000}s.`);
+    });
+    document.getElementById('setOpenFolderBtn')?.addEventListener('click', () => postCmd('openSettingsFolder'));
+    document.getElementById('setOpenLogBtn')?.addEventListener('click', () => postCmd('openDiagLog'));
+    document.getElementById('setResetUiBtn')?.addEventListener('click', () => {
+      postCmd('resetSettings', { keepPlugins: true });
+    });
   }
 
   function inspectAbout() {

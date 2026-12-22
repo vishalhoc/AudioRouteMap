@@ -161,7 +161,7 @@ internal sealed class LegacyApiCollector
             }
             finally { Marshal.FreeHGlobal(buf); }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("LegacyApiCollector#1", ex); }
         return "";
     }
 
@@ -180,7 +180,7 @@ internal sealed class LegacyApiCollector
             }
             finally { Marshal.FreeHGlobal(buf); }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("LegacyApiCollector#2", ex); }
         return "";
     }
 
@@ -222,7 +222,7 @@ internal sealed class LegacyApiCollector
             else
                 Win32AudioApis.DirectSoundEnumerateW(cb, IntPtr.Zero);
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("LegacyApiCollector#3", ex); }
 
         GC.KeepAlive(cb);
         return list;
@@ -277,7 +277,7 @@ internal sealed class LegacyApiCollector
                         fileVer = fvi.FileVersion ?? "";
                         company = fvi.CompanyName ?? "";
                     }
-                    catch { }
+                    catch (Exception ex) { AppLog.Trace("LegacyApiCollector#4", ex); }
                 }
 
                 var relatedKernel = new List<string>();

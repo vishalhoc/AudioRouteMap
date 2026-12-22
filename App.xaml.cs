@@ -47,7 +47,7 @@ public partial class App : System.Windows.Application
                 File.AppendAllText(Path.Combine(logDir, "crash.log"),
                     $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {exArgs.Exception}\n\n");
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("App.xaml#1", ex); }
         };
 
         if (e.Args.Length >= 2 && e.Args[0] == "--test-gui")
@@ -357,8 +357,8 @@ public partial class App : System.Windows.Application
 
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
-            try { VstAudioEngine.Instance.StopAll(); } catch { }
-            try { VoicemeeterClient.Instance.Dispose(); } catch { }
+            try { VstAudioEngine.Instance.StopAll(); } catch (Exception ex) { AppLog.Trace("App.ProcessExit.StopVst", ex); }
+            try { VoicemeeterClient.Instance.Dispose(); } catch (Exception ex) { AppLog.Trace("App.ProcessExit.Vm", ex); }
         };
 
         bool startInTrayOnly = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
@@ -383,10 +383,10 @@ public partial class App : System.Windows.Application
                     VstAudioEngine.Instance.SetSnapshotProvider(() => _coordinator.CollectFullSnapshot());
                     foreach (var pn in SettingsService.Current.PluginNodes.Where(n => n.Enabled && n.AutoStartEngine).ToList())
                     {
-                        try { VstAudioEngine.Instance.StartPipeline(pn.Id); } catch { }
+                        try { VstAudioEngine.Instance.StartPipeline(pn.Id); } catch (Exception ex) { AppLog.Trace("App.AutoStartPlugin", ex); }
                     }
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Trace("App.AutoStartTask", ex); }
             });
         }
     }
@@ -458,7 +458,7 @@ public partial class App : System.Windows.Application
             };
             _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(OpenMainWindow);
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("App.InitSystemTray", ex); }
     }
 
     internal void OpenMainWindow()
@@ -475,6 +475,11 @@ public partial class App : System.Windows.Application
         _mainWindow.Closed += (_, _) =>
         {
             _mainWindow = null;
+            if (!SettingsService.Current.CloseToTray)
+            {
+                ExitApp();
+                return;
+            }
             // Free WebView2 + full snapshot caches immediately so tray-mode RAM stays ~40-60 MB!
             _coordinator.ReleaseMemory();
             TrimMemoryToTray();
@@ -488,6 +493,11 @@ public partial class App : System.Windows.Application
         };
         _mainWindow.Show();
         _mainWindow.Activate();
+    }
+
+    internal void ApplyThemeToTrayMixer()
+    {
+        Dispatcher.Invoke(() => _trayMixer?.ApplyTheme());
     }
 
     internal void ToggleTrayMixer()
@@ -512,7 +522,7 @@ public partial class App : System.Windows.Application
                 File.AppendAllText(Path.Combine(logDir, "crash.log"),
                     $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] ToggleTrayMixer: {ex}\n\n");
             }
-            catch { }
+            catch (Exception logEx) { AppLog.Trace("App.xaml#2", logEx); }
             _trayIcon?.ShowBalloonTip(3500, "Quick Mixer Error", ex.Message, Forms.ToolTipIcon.Error);
         }
     }
@@ -524,7 +534,7 @@ public partial class App : System.Windows.Application
             _singleInstanceMutex?.ReleaseMutex();
             _singleInstanceMutex?.Dispose();
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("App.ReleaseMutex", ex); }
         _singleInstanceMutex = null;
     }
 
@@ -544,7 +554,7 @@ public partial class App : System.Windows.Application
                 using var proc = System.Diagnostics.Process.GetCurrentProcess();
                 EmptyWorkingSet(proc.Handle);
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("App.TrimMemory", ex); }
         });
     }
 
@@ -575,7 +585,7 @@ public partial class App : System.Windows.Application
         }
         VstAudioEngine.Instance.StopAll();
         VoicemeeterClient.Instance.Dispose();
-        try { _singleInstanceMutex?.ReleaseMutex(); _singleInstanceMutex?.Dispose(); } catch { }
+        try { _singleInstanceMutex?.ReleaseMutex(); _singleInstanceMutex?.Dispose(); } catch (Exception ex) { AppLog.Trace("App.OnExit.Mutex", ex); }
         base.OnExit(e);
     }
 }

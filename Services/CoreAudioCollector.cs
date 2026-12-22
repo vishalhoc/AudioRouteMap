@@ -268,7 +268,7 @@ internal sealed class CoreAudioCollector
                                         ep.HasVoiceClarityApo = fxKey.GetValueNames()
                                             .Any(vn => vn.Contains("9e6136e0-57ab-4949-b57a-3627be142855", StringComparison.OrdinalIgnoreCase));
                                 }
-                                catch { }
+                                catch (Exception ex) { AppLog.Trace("CoreAudioCollector#1", ex); }
                                 if (epState == "Active")
                                     InspectMicTogglesQuick(dev, ep);
                             }
@@ -322,7 +322,7 @@ internal sealed class CoreAudioCollector
             }
             finally { Marshal.ReleaseComObject(topoObj); }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("CoreAudioCollector#2", ex); }
     }
 
     private static void WalkQuickMicToggles(IPart part, AudioEndpointInfo ep, HashSet<string> visited, int depth)
@@ -409,7 +409,7 @@ internal sealed class CoreAudioCollector
                                 using var p = Process.GetProcessById((int)pid);
                                 procName = isSys ? $"System Sounds ({p.ProcessName})" : p.ProcessName;
                             }
-                            catch { }
+                            catch (Exception ex) { AppLog.Trace("CoreAudioCollector#3", ex); }
                         }
                         float vol = 1f;
                         bool muted = false;
@@ -803,7 +803,7 @@ internal sealed class CoreAudioCollector
             }
             finally { Marshal.ReleaseComObject(pc); }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("CoreAudioCollector#4", ex); }
     }
 
     private static List<SupportedAudioFormat> ProbeSupportedFormats(IAudioClient client, AudioEndpointInfo ep)
@@ -981,7 +981,7 @@ internal sealed class CoreAudioCollector
                 ep.IsSpatialAudioAvailable = hr == 0;
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("CoreAudioCollector#5", ex); }
         finally { Marshal.ReleaseComObject(obj); }
     }
 
@@ -1049,7 +1049,7 @@ internal sealed class CoreAudioCollector
                                     using var p = Process.GetProcessById((int)pid);
                                     rawProc = p.ProcessName;
                                 }
-                                catch { }
+                                catch (Exception ex) { AppLog.Trace("CoreAudioCollector#6", ex); }
                                 exePath = ProcessInspector.TryGetExePath((int)pid);
                                 (detectedApis, loadedMods) = ProcessInspector.InspectAudioModules((int)pid);
                                 if (_procScanCache.Count > 256) _procScanCache.Clear();
@@ -1195,7 +1195,7 @@ internal sealed class CoreAudioCollector
                 .OrderBy(t => t.Band == "Bass" ? 0 : t.Band == "Midrange" ? 1 : 2)
                 .ToList();
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("CoreAudioCollector#7", ex); }
         finally { Marshal.ReleaseComObject(obj); }
     }
 

@@ -100,7 +100,7 @@ internal sealed class VoicemeeterClient : IDisposable
                 }
                 finally
                 {
-                    foreach (var p in found) { try { p.Dispose(); } catch { } }
+                    foreach (var p in found) { try { p.Dispose(); } catch (Exception ex) { AppLog.Trace("VoicemeeterClient#1", ex); } }
                 }
                 if (vmPid > 0) break;
             }
@@ -165,7 +165,7 @@ internal sealed class VoicemeeterClient : IDisposable
                     else if (loginRc == 1)
                     {
                         // Immediately release stray handle if Voicemeeter exited mid-check
-                        try { _logout?.Invoke(); } catch { }
+                        try { _logout?.Invoke(); } catch (Exception ex) { AppLog.Trace("VoicemeeterClient#2", ex); }
                     }
                 }
 
@@ -304,13 +304,13 @@ internal sealed class VoicemeeterClient : IDisposable
     {
         if (_loggedIn && _logout != null)
         {
-            try { _logout(); } catch { }
+            try { _logout(); } catch (Exception ex) { AppLog.Trace("VoicemeeterClient#3", ex); }
         }
         _loggedIn = false;
         _connectedPid = 0;
         if (_lib != IntPtr.Zero)
         {
-            try { NativeLibrary.Free(_lib); } catch { }
+            try { NativeLibrary.Free(_lib); } catch (Exception ex) { AppLog.Trace("VoicemeeterClient#4", ex); }
             _lib = IntPtr.Zero;
         }
     }

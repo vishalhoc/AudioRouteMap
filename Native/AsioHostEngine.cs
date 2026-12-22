@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
+using AudioRouteMap.Services;
+
 namespace AudioRouteMap.Native;
 
 /// <summary>
@@ -199,6 +201,8 @@ internal sealed unsafe class AsioHostEngine : IDisposable
     public string SampleTypeInfo { get; private set; } = "";
 
     private long _callbackCount;
+    private long _callbackErrors;
+    public long CallbackErrorCount => Interlocked.Read(ref _callbackErrors);
     private float _inPeak;
     private float _outPeak;
     private double _cpuPct;
@@ -388,8 +392,8 @@ internal sealed unsafe class AsioHostEngine : IDisposable
                     LatencyMs = (BufferFrames * 2000.0) / Math.Max(8000, SampleRate);
                 }
 
-                try { _outputReadyFn = GetVtbl<OutputReadyFn>(pAsio, 23); } catch { }
-                try { uint mmIdx = 0; avrtHandle = AvSetMmThreadCharacteristicsW("Pro Audio", out mmIdx); } catch { }
+                try { _outputReadyFn = GetVtbl<OutputReadyFn>(pAsio, 23); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#1", ex); }
+                try { uint mmIdx = 0; avrtHandle = AvSetMmThreadCharacteristicsW("Pro Audio", out mmIdx); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#2", ex); }
 
                 int stRes = GetVtbl<StartFn>(pAsio, 7)(pAsio);
                 if (stRes != ASE_OK)
@@ -412,7 +416,7 @@ internal sealed unsafe class AsioHostEngine : IDisposable
                     if (_resetRequested)
                     {
                         _resetRequested = false;
-                        try { ResetRequested?.Invoke(); } catch { }
+                        try { ResetRequested?.Invoke(); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#3", ex); }
                     }
                     _stopEvt.Wait(50);
                 }
@@ -428,13 +432,13 @@ internal sealed unsafe class AsioHostEngine : IDisposable
                 if (!ready.IsSet) ready.Set();
                 if (pAsio != IntPtr.Zero)
                 {
-                    if (started) try { GetVtbl<StopFn>(pAsio, 8)(pAsio); } catch { }
-                    if (buffersCreated) try { GetVtbl<DisposeBuffersFn>(pAsio, 20)(pAsio); } catch { }
-                    try { GetVtbl<ReleaseFn>(pAsio, 2)(pAsio); } catch { }
+                    if (started) try { GetVtbl<StopFn>(pAsio, 8)(pAsio); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#4", ex); }
+                    if (buffersCreated) try { GetVtbl<DisposeBuffersFn>(pAsio, 20)(pAsio); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#5", ex); }
+                    try { GetVtbl<ReleaseFn>(pAsio, 2)(pAsio); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#6", ex); }
                 }
                 _pAsio = IntPtr.Zero;
                 _outputReadyFn = null;
-                if (avrtHandle != IntPtr.Zero) try { AvRevertMmThreadCharacteristics(avrtHandle); } catch { }
+                if (avrtHandle != IntPtr.Zero) try { AvRevertMmThreadCharacteristics(avrtHandle); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#7", ex); }
             }
         })
         {
@@ -510,10 +514,10 @@ internal sealed unsafe class AsioHostEngine : IDisposable
             var outReady = _outputReadyFn;
             if (pAsio != IntPtr.Zero && outReady != null)
             {
-                try { outReady(pAsio); } catch { }
+                try { outReady(pAsio); } catch { Interlocked.Increment(ref _callbackErrors); }
             }
         }
-        catch { }
+        catch { Interlocked.Increment(ref _callbackErrors); }
         finally
         {
             _cpuSw.Stop();
@@ -538,7 +542,7 @@ internal sealed unsafe class AsioHostEngine : IDisposable
             if (nextSr != SampleRate)
             {
                 SampleRate = nextSr;
-                try { SampleRateChanged?.Invoke(nextSr); } catch { }
+                try { SampleRateChanged?.Invoke(nextSr); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#10", ex); }
             }
         }
     }
@@ -733,7 +737,7 @@ internal sealed unsafe class AsioHostEngine : IDisposable
         if (_disposed) return;
         _disposed = true;
         _stopEvt.Set();
-        try { _staThread?.Join(2000); } catch { }
+        try { _staThread?.Join(2000); } catch (Exception ex) { AppLog.Trace("AsioHostEngine#11", ex); }
         _stopEvt.Dispose();
     }
 }

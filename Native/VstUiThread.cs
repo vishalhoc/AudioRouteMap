@@ -1,5 +1,7 @@
 using Forms = System.Windows.Forms;
 
+using AudioRouteMap.Services;
+
 namespace AudioRouteMap.Native;
 
 /// <summary>
@@ -32,13 +34,13 @@ internal static class VstUiThread
                 {
                     Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2);
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Trace("VstUiThread#1", ex); }
                 try
                 {
                     Forms.Application.EnableVisualStyles();
                     Forms.Application.SetCompatibleTextRenderingDefault(false);
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Trace("VstUiThread#2", ex); }
 
                 var hidden = new Forms.Form
                 {
@@ -94,6 +96,6 @@ internal static class VstUiThread
         var form = _pumpForm;
         if (form == null || form.IsDisposed) return;
         if (IsOnHostThread) { action(); return; }
-        try { form.BeginInvoke(action); } catch { }
+        try { form.BeginInvoke(action); } catch (Exception ex) { AppLog.Trace("VstUiThread#3", ex); }
     }
 }

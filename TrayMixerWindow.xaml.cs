@@ -118,6 +118,7 @@ public partial class TrayMixerWindow : Window
         _config = config;
         _openMainWindow = openMainWindow;
         _onHidden = onHidden;
+        ApplyTheme();
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _timer.Tick += async (_, _) =>
@@ -1387,6 +1388,44 @@ public partial class TrayMixerWindow : Window
         }
     }
 
+    internal void ApplyTheme()
+    {
+        try
+        {
+            bool light = MainWindow.IsEffectiveLightTheme();
+            SolidColorBrush B(byte r, byte g, byte b) => new(Color.FromRgb(r, g, b));
+            if (light)
+            {
+                Resources["PanelBg"] = B(0xF8, 0xFA, 0xFC);
+                Resources["CardBg"] = B(0xFF, 0xFF, 0xFF);
+                Resources["CardBgHover"] = B(0xF1, 0xF5, 0xF9);
+                Resources["BorderClr"] = B(0xCB, 0xD5, 0xE1);
+                Resources["BorderBright"] = B(0x94, 0xA3, 0xB8);
+                Resources["TextMain"] = B(0x0F, 0x17, 0x2A);
+                Resources["TextDim"] = B(0x47, 0x55, 0x69);
+                Resources["TextMuted"] = B(0x64, 0x74, 0x8B);
+                Resources["AccentCyan"] = B(0x02, 0x84, 0xC7);
+                Resources["AccentGreen"] = B(0x05, 0x96, 0x69);
+                Resources["DangerClr"] = B(0xDC, 0x26, 0x26);
+            }
+            else
+            {
+                Resources["PanelBg"] = B(0x0B, 0x11, 0x1C);
+                Resources["CardBg"] = B(0x11, 0x1A, 0x2B);
+                Resources["CardBgHover"] = B(0x16, 0x22, 0x38);
+                Resources["BorderClr"] = B(0x22, 0x30, 0x47);
+                Resources["BorderBright"] = B(0x33, 0x47, 0x66);
+                Resources["TextMain"] = B(0xF1, 0xF5, 0xF9);
+                Resources["TextDim"] = B(0x94, 0xA3, 0xB8);
+                Resources["TextMuted"] = B(0x64, 0x74, 0x8B);
+                Resources["AccentCyan"] = B(0x38, 0xBD, 0xF8);
+                Resources["AccentGreen"] = B(0x34, 0xD3, 0x99);
+                Resources["DangerClr"] = B(0xF8, 0x71, 0x71);
+            }
+        }
+        catch (Exception ex) { AppLog.Trace("TrayMixer.ApplyTheme", ex); }
+    }
+
     private void UpdateDspStatusBar()
     {
         try
@@ -1404,7 +1443,7 @@ public partial class TrayMixerWindow : Window
             DspStatusText.Text = $"● {running} Live DSP · {sr / 1000.0:0.#}kHz · {cpu:0.0}% CPU";
             DspStatusBar.Visibility = Visibility.Visible;
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("TrayMixerWindow.xaml#1", ex); }
     }
 }
 

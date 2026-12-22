@@ -72,7 +72,7 @@ internal static class VstPluginService
                 {
                     ScanDirectory(root, found, seenPaths, depth: 0);
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Trace("VstPluginService#1", ex); }
             }
 
             _cachedPlugins = found
@@ -139,7 +139,7 @@ internal static class VstPluginService
             if (Directory.Exists(winDir))
                 return Directory.EnumerateFiles(winDir, "*.vst3").FirstOrDefault();
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("VstPluginService#2", ex); }
         return null;
     }
 
@@ -161,7 +161,7 @@ internal static class VstPluginService
                 if (!string.IsNullOrWhiteSpace(vi.ProductName)) desc = vi.ProductName.Trim();
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("VstPluginService#3", ex); }
 
         return new VstPluginInfo
         {

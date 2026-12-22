@@ -1,6 +1,8 @@
 using System.IO;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
+using AudioRouteMap.Services;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
 
@@ -23,6 +25,7 @@ internal sealed unsafe class Vst3Host : IDisposable
     private static readonly Guid IID_IEditController = new("DCD7BBE3-7742-448D-A874-AACC979C759E");
     private static readonly Guid IID_IHostApplication = new("58E595CC-DB2D-4969-8B6A-AF8C36A664E5");
     private static readonly Guid IID_IConnectionPoint = new("70A4156F-6E6E-4026-9891-48BFAA60D8D1");
+    private static readonly Guid IID_IPlugFrame = new("367FAF01-AFA9-4693-8D4D-A2A0ED0882A3");
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate bool InitDllDelegate();
@@ -74,6 +77,9 @@ internal sealed unsafe class Vst3Host : IDisposable
     // IAudioProcessor
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int SetBusArrangementsFn(IntPtr self, ulong* inputs, int numIns, ulong* outputs, int numOuts);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetBusArrangementFn(IntPtr self, int dir, int busIndex, out ulong arr);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int SetupProcessingFn(IntPtr self, ProcessSetup* setup);
@@ -146,6 +152,21 @@ internal sealed unsafe class Vst3Host : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetSizeFn(IntPtr self, ViewRect* size);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int OnSizeFn(IntPtr self, ViewRect* newSize);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int SetFrameFn(IntPtr self, IntPtr frame);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CanResizeFn(IntPtr self);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CheckSizeConstraintFn(IntPtr self, ViewRect* rect);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int FrameResizeViewFn(IntPtr self, IntPtr view, ViewRect* newSize);
 
     // Minimal IHostApplication callback delegates (kept rooted!)
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -236,6 +257,8 @@ internal sealed unsafe class Vst3Host : IDisposable
         try { return GetVtbl<CountClassesFn>(_controller, 8)(_controller); } catch { return -2; }
     }
     private Forms.Form? _editorForm;
+    private ManagedPlugFrame? _plugFrame;
+    private bool _resizingFromPlugin;
 
     // Minimal COM IHostApplication object allocated unmanaged + rooted delegates
     private IntPtr _hostObj;
@@ -246,11 +269,17 @@ internal sealed unsafe class Vst3Host : IDisposable
     private HostGetNameFn? _hGetName;
     private HostCreateInstanceFn? _hCreate;
 
-    // Pre-allocated audio buffer descriptors
+    // Pre-allocated audio buffer descriptors (multi-channel up to 8ch)
     private IntPtr _inChPtrs;
     private IntPtr _outChPtrs;
     private IntPtr _inBusBuf;
     private IntPtr _outBusBuf;
+    private float[][]? _extraInBufs;
+    private float[][]? _extraOutBufs;
+    private GCHandle[]? _extraInHandles;
+    private GCHandle[]? _extraOutHandles;
+    private int _busInChannels = 2;
+    private int _busOutChannels = 2;
     private ProcessFn? _processFn;
 
     private volatile bool _isDisposed;
@@ -479,22 +508,48 @@ internal sealed unsafe class Vst3Host : IDisposable
                         _hrConn = GetVtbl<ConnectFn>(cpComp, 3)(cpComp, cpCtrl);
                         GetVtbl<ConnectFn>(cpCtrl, 3)(cpCtrl, cpComp);
                     }
-                    if (cpComp != IntPtr.Zero) try { GetVtbl<ReleaseFn>(cpComp, 2)(cpComp); } catch { }
-                    if (cpCtrl != IntPtr.Zero) try { GetVtbl<ReleaseFn>(cpCtrl, 2)(cpCtrl); } catch { }
+                    if (cpComp != IntPtr.Zero) try { GetVtbl<ReleaseFn>(cpComp, 2)(cpComp); } catch (Exception ex) { AppLog.Trace("Vst3.RelCpComp", ex); }
+                    if (cpCtrl != IntPtr.Zero) try { GetVtbl<ReleaseFn>(cpCtrl, 2)(cpCtrl); } catch (Exception ex) { AppLog.Trace("Vst3.RelCpCtrl", ex); }
                 }
             }
 
-            // Activate main stereo audio input & output buses
+            // Activate main audio input & output buses and inspect real multi-channel arrangement (up to 8ch)
             int inBuses = GetVtbl<GetBusCountFn>(_component, 7)(_component, 0, 0);
             int outBuses = GetVtbl<GetBusCountFn>(_component, 7)(_component, 0, 1);
             var activateBus = GetVtbl<ActivateBusFn>(_component, 10);
             if (inBuses > 0) activateBus(_component, 0, 0, 0, 1);
             if (outBuses > 0) activateBus(_component, 0, 1, 0, 1);
 
-            ulong stereo = 0x3UL; // SpeakerArr::kStereo (kSpeakerL | kSpeakerR)
-            ulong* inArr = &stereo;
-            ulong* outArr = &stereo;
-            GetVtbl<SetBusArrangementsFn>(_processor, 3)(_processor, inBuses > 0 ? inArr : null, inBuses > 0 ? 1 : 0, outBuses > 0 ? outArr : null, outBuses > 0 ? 1 : 0);
+            ulong detectedInArr = 0x3UL;
+            ulong detectedOutArr = 0x3UL;
+            var getArr = GetVtbl<GetBusArrangementFn>(_processor, 4);
+            if (inBuses > 0 && getArr(_processor, 0, 0, out ulong rawIn) == 0 && rawIn != 0) detectedInArr = rawIn;
+            if (outBuses > 0 && getArr(_processor, 1, 0, out ulong rawOut) == 0 && rawOut != 0) detectedOutArr = rawOut;
+
+            int inCount = inBuses > 0 ? Math.Clamp(BitOperations.PopCount(detectedInArr), 1, 8) : 0;
+            int outCount = outBuses > 0 ? Math.Clamp(BitOperations.PopCount(detectedOutArr), 1, 8) : 2;
+            // Honor native multi-channel arrangements (Mono, Stereo, Quad, 5.1, 7.1); fall back to stereo if rejected
+            ulong reqInArr = detectedInArr != 0 ? detectedInArr : 0x3UL;
+            ulong reqOutArr = detectedOutArr != 0 ? detectedOutArr : 0x3UL;
+            ulong* pReqIn = &reqInArr;
+            ulong* pReqOut = &reqOutArr;
+            int hrArr = GetVtbl<SetBusArrangementsFn>(_processor, 3)(
+                _processor,
+                inBuses > 0 ? pReqIn : null, inBuses > 0 ? 1 : 0,
+                outBuses > 0 ? pReqOut : null, outBuses > 0 ? 1 : 0);
+            if (hrArr != 0)
+            {
+                ulong stereo = 0x3UL;
+                ulong* inArr = &stereo;
+                ulong* outArr = &stereo;
+                GetVtbl<SetBusArrangementsFn>(_processor, 3)(_processor, inBuses > 0 ? inArr : null, inBuses > 0 ? 1 : 0, outBuses > 0 ? outArr : null, outBuses > 0 ? 1 : 0);
+                inCount = inBuses > 0 ? 2 : 0;
+                outCount = 2;
+            }
+            NumInputs = Math.Max(0, inCount);
+            NumOutputs = Math.Max(1, outCount);
+            _busInChannels = Math.Max(2, NumInputs);
+            _busOutChannels = Math.Max(2, NumOutputs);
 
             var setup = new ProcessSetup
             {
@@ -516,10 +571,11 @@ internal sealed unsafe class Vst3Host : IDisposable
             GetVtbl<SetProcessingFn>(_processor, 8)(_processor, 1);
 
             _processFn = GetVtbl<ProcessFn>(_processor, 9);
-            _inChPtrs = Marshal.AllocHGlobal(2 * IntPtr.Size);
-            _outChPtrs = Marshal.AllocHGlobal(2 * IntPtr.Size);
+            _inChPtrs = Marshal.AllocHGlobal(_busInChannels * IntPtr.Size);
+            _outChPtrs = Marshal.AllocHGlobal(_busOutChannels * IntPtr.Size);
             _inBusBuf = Marshal.AllocHGlobal(Marshal.SizeOf<AudioBusBuffers>());
             _outBusBuf = Marshal.AllocHGlobal(Marshal.SizeOf<AudioBusBuffers>());
+            AllocateExtraMultiBuffers();
 
             if (string.IsNullOrWhiteSpace(EffectName))
                 EffectName = Path.GetFileNameWithoutExtension(PluginPath);
@@ -538,10 +594,63 @@ internal sealed unsafe class Vst3Host : IDisposable
     private long _samplePos;
     private IntPtr _ctxBuf;
 
+    private void AllocateExtraMultiBuffers()
+    {
+        if (_busInChannels > 2)
+        {
+            _extraInBufs = new float[_busInChannels - 2][];
+            _extraInHandles = new GCHandle[_busInChannels - 2];
+            for (int i = 0; i < _busInChannels - 2; i++)
+            {
+                _extraInBufs[i] = new float[BlockSize];
+                _extraInHandles[i] = GCHandle.Alloc(_extraInBufs[i], GCHandleType.Pinned);
+            }
+        }
+        if (_busOutChannels > 2)
+        {
+            _extraOutBufs = new float[_busOutChannels - 2][];
+            _extraOutHandles = new GCHandle[_busOutChannels - 2];
+            for (int i = 0; i < _busOutChannels - 2; i++)
+            {
+                _extraOutBufs[i] = new float[BlockSize];
+                _extraOutHandles[i] = GCHandle.Alloc(_extraOutBufs[i], GCHandleType.Pinned);
+            }
+        }
+    }
+
     public void ProcessStereo(float* inL, float* inR, float* outL, float* outR, int frames)
     {
-        if (!_isProcessing || _isDisposed || _processFn == null || _processor == IntPtr.Zero || frames <= 0)
+        float** inArr = stackalloc float*[2];
+        float** outArr = stackalloc float*[2];
+        inArr[0] = inL; inArr[1] = inR;
+        outArr[0] = outL; outArr[1] = outR;
+        ProcessMulti(inArr, 2, outArr, 2, frames);
+    }
+
+    /// <summary>
+    /// True multi-channel VST3 processing (mono, stereo, quad, 5.1, 7.1 up to 8ch).
+    /// Binds real caller planar float32 buffers directly for all supplied channels with zero heap allocations.
+    /// </summary>
+    public void ProcessMulti(float** inChs, int inCount, float** outChs, int outCount, int frames)
+    {
+        if (!_isProcessing || _isDisposed || _processFn == null || _processor == IntPtr.Zero || frames <= 0 || inChs == null || outChs == null || inCount <= 0 || outCount <= 0)
             return;
+
+        if (frames > BlockSize)
+        {
+            int pos = 0;
+            float** subIn = stackalloc float*[inCount];
+            float** subOut = stackalloc float*[outCount];
+            while (pos < frames)
+            {
+                int chunk = Math.Min(BlockSize, frames - pos);
+                for (int c = 0; c < inCount; c++) subIn[c] = inChs[c] + pos;
+                for (int c = 0; c < outCount; c++) subOut[c] = outChs[c] + pos;
+                ProcessMulti(subIn, inCount, subOut, outCount, chunk);
+                pos += chunk;
+            }
+            return;
+        }
 
         if (_ctxBuf == IntPtr.Zero)
             _ctxBuf = Marshal.AllocHGlobal(Marshal.SizeOf<ProcessContext>());
@@ -554,20 +663,43 @@ internal sealed unsafe class Vst3Host : IDisposable
         ctx->Tempo = 120.0;
         ctx->TimeSigNumerator = 4;
         ctx->TimeSigDenominator = 4;
-        ctx->ProjectTimeMusic = (_samplePos / ctx->SampleRate) * 2.0; // 120 BPM = 2 beats/sec
+        ctx->ProjectTimeMusic = (_samplePos / ctx->SampleRate) * 2.0;
 
         float** inp = (float**)_inChPtrs;
         float** outp = (float**)_outChPtrs;
-        inp[0] = inL; inp[1] = inR;
-        outp[0] = outL; outp[1] = outR;
+
+        for (int i = 0; i < _busInChannels; i++)
+        {
+            if (i < inCount && inChs[i] != null)
+                inp[i] = inChs[i];
+            else if (i >= 2 && _extraInHandles != null && (i - 2) < _extraInHandles.Length)
+            {
+                float* p = (float*)_extraInHandles[i - 2].AddrOfPinnedObject();
+                int clr = Math.Min(frames, BlockSize);
+                for (int s = 0; s < clr; s++) p[s] = 0f;
+                inp[i] = p;
+            }
+            else
+                inp[i] = inChs[0];
+        }
+
+        for (int i = 0; i < _busOutChannels; i++)
+        {
+            if (i < outCount && outChs[i] != null)
+                outp[i] = outChs[i];
+            else if (i >= 2 && _extraOutHandles != null && (i - 2) < _extraOutHandles.Length)
+                outp[i] = (float*)_extraOutHandles[i - 2].AddrOfPinnedObject();
+            else
+                outp[i] = outChs[0];
+        }
 
         var inBus = (AudioBusBuffers*)_inBusBuf;
-        inBus->NumChannels = 2;
+        inBus->NumChannels = NumInputs > 0 ? _busInChannels : 0;
         inBus->SilenceFlags = 0;
         inBus->ChannelBuffers32 = inp;
 
         var outBus = (AudioBusBuffers*)_outBusBuf;
-        outBus->NumChannels = 2;
+        outBus->NumChannels = _busOutChannels;
         outBus->SilenceFlags = 0;
         outBus->ChannelBuffers32 = outp;
 
@@ -576,13 +708,21 @@ internal sealed unsafe class Vst3Host : IDisposable
             ProcessMode = 0,
             SymbolicSampleSize = 0,
             NumSamples = frames,
-            NumInputs = 1,
+            NumInputs = NumInputs > 0 ? 1 : 0,
             NumOutputs = 1,
-            Inputs = inBus,
+            Inputs = NumInputs > 0 ? inBus : null,
             Outputs = outBus,
             ProcessContext = _ctxBuf
         };
         _processFn(_processor, &data);
+
+        if (NumOutputs == 1 && outCount > 1 && outChs[1] != null)
+        {
+            float* l = outChs[0];
+            float* r = outChs[1];
+            for (int s = 0; s < frames; s++) r[s] = l[s];
+        }
+
         _samplePos += frames;
     }
 
@@ -670,7 +810,7 @@ internal sealed unsafe class Vst3Host : IDisposable
                         return "V3:" + Convert.ToBase64String(bytes);
                 }
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("Vst3.GetState", ex); }
         }
         return null;
     }
@@ -689,10 +829,62 @@ internal sealed unsafe class Vst3Host : IDisposable
                 if (_controller != IntPtr.Zero && _controllerIsSeparate)
                 {
                     using var bs2 = new ManagedBStream(bytes);
-                    try { GetVtbl<GetSetStateFn>(_controller, 6)(_controller, bs2.ComPtr); } catch { }
+                    try { GetVtbl<GetSetStateFn>(_controller, 6)(_controller, bs2.ComPtr); } catch (Exception ceEx) { AppLog.Trace("Vst3.CtrlSetState", ceEx); }
                 }
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("Vst3.SetState", ex); }
+        }
+    }
+
+    // Zero-SDK managed COM IPlugFrame supporting IPlugFrame::resizeView for resizable VST3 editors
+    private sealed class ManagedPlugFrame : IDisposable
+    {
+        public IntPtr ComPtr { get; private set; }
+        private IntPtr _vtbl;
+        private readonly QueryInterfaceFn _qi;
+        private readonly AddRefFn _addRef;
+        private readonly ReleaseFn _release;
+        private readonly FrameResizeViewFn _resizeView;
+
+        public ManagedPlugFrame(Func<int, int, bool> onResize)
+        {
+            _qi = (IntPtr self, byte* iidPtr, out IntPtr outObj) =>
+            {
+                Guid iid = new(new ReadOnlySpan<byte>(iidPtr, 16));
+                if (iid == IID_FUnknown || iid == IID_IPlugFrame)
+                {
+                    outObj = self;
+                    return 0;
+                }
+                outObj = IntPtr.Zero;
+                return unchecked((int)0x80004002);
+            };
+            _addRef = _ => 1;
+            _release = _ => 1;
+            _resizeView = (IntPtr _, IntPtr _, ViewRect* newSize) =>
+            {
+                if (newSize == null) return unchecked((int)0x80070057); // E_INVALIDARG
+                int rw = newSize->Right - newSize->Left;
+                int rh = newSize->Bottom - newSize->Top;
+                if (rw < 120 || rw > 3840 || rh < 80 || rh > 2160) return 1; // kResultFalse
+                return onResize(rw, rh) ? 0 : 1;
+            };
+
+            _vtbl = Marshal.AllocHGlobal(4 * IntPtr.Size);
+            IntPtr* v = (IntPtr*)_vtbl;
+            v[0] = Marshal.GetFunctionPointerForDelegate(_qi);
+            v[1] = Marshal.GetFunctionPointerForDelegate(_addRef);
+            v[2] = Marshal.GetFunctionPointerForDelegate(_release);
+            v[3] = Marshal.GetFunctionPointerForDelegate(_resizeView);
+
+            ComPtr = Marshal.AllocHGlobal(IntPtr.Size);
+            *(IntPtr*)ComPtr = _vtbl;
+        }
+
+        public void Dispose()
+        {
+            if (ComPtr != IntPtr.Zero) { Marshal.FreeHGlobal(ComPtr); ComPtr = IntPtr.Zero; }
+            if (_vtbl != IntPtr.Zero) { Marshal.FreeHGlobal(_vtbl); _vtbl = IntPtr.Zero; }
         }
     }
 
@@ -727,6 +919,9 @@ internal sealed unsafe class Vst3Host : IDisposable
                     return (false, $"{EffectName} returned null IPlugView.");
                 _view = createdView;
 
+                bool canResize = false;
+                try { canResize = GetVtbl<CanResizeFn>(_view, 13)(_view) == 0; } catch (Exception crEx) { AppLog.Trace("Vst3.CanResize", crEx); }
+
                 int w = 780, h = 480;
                 ViewRect rect = new();
                 if (GetVtbl<GetSizeFn>(_view, 9)(_view, &rect) == 0)
@@ -741,13 +936,38 @@ internal sealed unsafe class Vst3Host : IDisposable
                 {
                     Text = $"{title} — AudioRouteMap VST3 Live",
                     AutoScaleMode = Forms.AutoScaleMode.None,
-                    FormBorderStyle = Forms.FormBorderStyle.FixedDialog,
-                    MaximizeBox = false,
+                    FormBorderStyle = canResize ? Forms.FormBorderStyle.Sizable : Forms.FormBorderStyle.FixedDialog,
+                    MaximizeBox = canResize,
+                    MinimumSize = new Drawing.Size(160, 120),
                     StartPosition = Forms.FormStartPosition.CenterScreen,
                     ClientSize = new Drawing.Size(w, h),
                     BackColor = Drawing.Color.FromArgb(14, 18, 28)
                 };
                 _editorForm = form;
+
+                // Attach IPlugFrame BEFORE attached() so plugins can query/resize cleanly
+                _plugFrame = new ManagedPlugFrame((rw, rh) =>
+                {
+                    if (form.IsDisposed || _view == IntPtr.Zero) return false;
+                    void ApplyResize()
+                    {
+                        if (form.IsDisposed || _view == IntPtr.Zero) return;
+                        _resizingFromPlugin = true;
+                        try
+                        {
+                            form.ClientSize = new Drawing.Size(rw, rh);
+                            var nr = new ViewRect { Left = 0, Top = 0, Right = rw, Bottom = rh };
+                            GetVtbl<OnSizeFn>(_view, 10)(_view, &nr);
+                        }
+                        catch (Exception rzEx) { AppLog.Trace("Vst3.ResizeView", rzEx); }
+                        finally { _resizingFromPlugin = false; }
+                    }
+                    if (form.InvokeRequired) form.BeginInvoke(ApplyResize);
+                    else ApplyResize();
+                    return true;
+                });
+                try { GetVtbl<SetFrameFn>(_view, 12)(_view, _plugFrame.ComPtr); } catch (Exception sfEx) { AppLog.Trace("Vst3.SetFrame", sfEx); }
+
                 form.Show();
 
                 byte[] hType = Encoding.ASCII.GetBytes("HWND\0");
@@ -757,16 +977,31 @@ internal sealed unsafe class Vst3Host : IDisposable
                         LastAttachHr = GetVtbl<AttachedFn>(_view, 4)(_view, form.Handle, ph);
                 }
 
+                if (canResize)
+                {
+                    form.ClientSizeChanged += (_, _) =>
+                    {
+                        if (_resizingFromPlugin || form.IsDisposed || _view == IntPtr.Zero || form.WindowState == Forms.FormWindowState.Minimized) return;
+                        try
+                        {
+                            var vr = new ViewRect { Left = 0, Top = 0, Right = Math.Max(120, form.ClientSize.Width), Bottom = Math.Max(80, form.ClientSize.Height) };
+                            try { GetVtbl<CheckSizeConstraintFn>(_view, 14)(_view, &vr); } catch (Exception csEx) { AppLog.Trace("Vst3.CheckSizeConstraint", csEx); }
+                            GetVtbl<OnSizeFn>(_view, 10)(_view, &vr);
+                        }
+                        catch (Exception osEx) { AppLog.Trace("Vst3.OnSize", osEx); }
+                    };
+                }
+
                 form.Activate();
                 form.BringToFront();
                 form.FormClosing += (_, _) => CloseEditorInternal();
-                return (true, $"Opened native VST3 editor for {EffectName}.");
+                return (true, $"Opened native VST3 editor for {EffectName}{(canResize ? " (resizable)" : "")}.");
             });
         }
         catch (Exception ex)
         {
             LastEditorError = ex.ToString();
-            try { VstUiThread.Invoke(CloseEditorInternal); } catch { }
+            try { VstUiThread.Invoke(CloseEditorInternal); } catch (Exception ceEx) { AppLog.Trace("Vst3.CloseAfterOpenFail", ceEx); }
             return (false, $"Failed to open VST3 editor: {ex.Message}");
         }
     }
@@ -777,12 +1012,15 @@ internal sealed unsafe class Vst3Host : IDisposable
         {
             if (_view != IntPtr.Zero)
             {
+                try { GetVtbl<SetFrameFn>(_view, 12)(_view, IntPtr.Zero); } catch (Exception sfEx) { AppLog.Trace("Vst3.ClearFrame", sfEx); }
                 GetVtbl<RemovedFn>(_view, 5)(_view);
                 GetVtbl<ReleaseFn>(_view, 2)(_view);
                 _view = IntPtr.Zero;
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("Vst3.CloseEditorInternal", ex); }
+        _plugFrame?.Dispose();
+        _plugFrame = null;
         _editorForm = null;
     }
 
@@ -801,15 +1039,15 @@ internal sealed unsafe class Vst3Host : IDisposable
                 var form = _editorForm;
                 if (form != null && !form.IsDisposed)
                 {
-                    try { form.Close(); } catch { }
-                    try { form.Dispose(); } catch { }
+                    try { form.Close(); } catch (Exception ex) { AppLog.Trace("Vst3.FormClose", ex); }
+                    try { form.Dispose(); } catch (Exception ex) { AppLog.Trace("Vst3.FormDispose", ex); }
                 }
                 CloseEditorInternal();
 
                 lock (_lock)
                 {
-                    try { if (_processor != IntPtr.Zero) GetVtbl<SetProcessingFn>(_processor, 8)(_processor, 0); } catch { }
-                    try { if (_component != IntPtr.Zero) GetVtbl<SetActiveFn>(_component, 11)(_component, 0); } catch { }
+                    try { if (_processor != IntPtr.Zero) GetVtbl<SetProcessingFn>(_processor, 8)(_processor, 0); } catch (Exception ex) { AppLog.Trace("Vst3.SetProcessingOff", ex); }
+                    try { if (_component != IntPtr.Zero) GetVtbl<SetActiveFn>(_component, 11)(_component, 0); } catch (Exception ex) { AppLog.Trace("Vst3.SetActiveOff", ex); }
                     try
                     {
                         if (_controller != IntPtr.Zero)
@@ -819,17 +1057,19 @@ internal sealed unsafe class Vst3Host : IDisposable
                             _controller = IntPtr.Zero;
                         }
                     }
-                    catch { }
-                    try { if (_processor != IntPtr.Zero) { GetVtbl<ReleaseFn>(_processor, 2)(_processor); _processor = IntPtr.Zero; } } catch { }
-                    try { if (_component != IntPtr.Zero) { GetVtbl<TerminateFn>(_component, 4)(_component); GetVtbl<ReleaseFn>(_component, 2)(_component); _component = IntPtr.Zero; } } catch { }
-                    try { if (_factory != IntPtr.Zero) { GetVtbl<ReleaseFn>(_factory, 2)(_factory); _factory = IntPtr.Zero; } } catch { }
+                    catch (Exception ex) { AppLog.Trace("Vst3.DisposeCtrl", ex); }
+                    try { if (_processor != IntPtr.Zero) { GetVtbl<ReleaseFn>(_processor, 2)(_processor); _processor = IntPtr.Zero; } } catch (Exception ex) { AppLog.Trace("Vst3.DisposeProc", ex); }
+                    try { if (_component != IntPtr.Zero) { GetVtbl<TerminateFn>(_component, 4)(_component); GetVtbl<ReleaseFn>(_component, 2)(_component); _component = IntPtr.Zero; } } catch (Exception ex) { AppLog.Trace("Vst3.DisposeComp", ex); }
+                    try { if (_factory != IntPtr.Zero) { GetVtbl<ReleaseFn>(_factory, 2)(_factory); _factory = IntPtr.Zero; } } catch (Exception ex) { AppLog.Trace("Vst3.DisposeFactory", ex); }
                 }
                 // Keep VST3 DLLs mapped for process lifetime (avoids 0xc0000409 __fastfail in ntdll from plugin background threads)
                 _hModule = IntPtr.Zero;
             });
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("Vst3.Dispose", ex); }
 
+        if (_extraInHandles != null) { foreach (var h in _extraInHandles) if (h.IsAllocated) h.Free(); _extraInHandles = null; }
+        if (_extraOutHandles != null) { foreach (var h in _extraOutHandles) if (h.IsAllocated) h.Free(); _extraOutHandles = null; }
         if (_ctxBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_ctxBuf); _ctxBuf = IntPtr.Zero; }
         if (_inChPtrs != IntPtr.Zero) { Marshal.FreeHGlobal(_inChPtrs); _inChPtrs = IntPtr.Zero; }
         if (_outChPtrs != IntPtr.Zero) { Marshal.FreeHGlobal(_outChPtrs); _outChPtrs = IntPtr.Zero; }

@@ -95,7 +95,7 @@ internal static class BluetoothTelemetryService
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("BluetoothTelemetryService#1", ex); }
 
         foreach (var kd in btDevs)
         {

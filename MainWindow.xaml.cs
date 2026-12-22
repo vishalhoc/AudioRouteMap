@@ -64,10 +64,48 @@ public partial class MainWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
-        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        int dark = 1;
-        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        Win32AudioApis.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+        ApplyWindowTheme();
+    }
+
+    internal void ApplyWindowTheme()
+    {
+        try
+        {
+            bool useLight = IsEffectiveLightTheme();
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                int dark = useLight ? 0 : 1;
+                Win32AudioApis.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+            }
+            var bgColor = useLight
+                ? System.Windows.Media.Color.FromRgb(0xF3, 0xF6, 0xFB)
+                : System.Windows.Media.Color.FromRgb(0x0B, 0x0F, 0x17);
+            var bgBrush = new System.Windows.Media.SolidColorBrush(bgColor);
+            Background = bgBrush;
+            LoadingOverlay.Background = bgBrush;
+            if (WebView != null)
+            {
+                WebView.DefaultBackgroundColor = useLight
+                    ? System.Drawing.Color.FromArgb(0xF3, 0xF6, 0xFB)
+                    : System.Drawing.Color.FromArgb(0x0B, 0x0F, 0x17);
+            }
+        }
+        catch (Exception ex) { AppLog.Trace("MainWindow.ApplyTheme", ex); }
+    }
+
+    internal static bool IsEffectiveLightTheme()
+    {
+        string mode = (SettingsService.Current.Theme ?? "dark").ToLowerInvariant();
+        if (mode == "light") return true;
+        if (mode == "dark") return false;
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize", false);
+            var v = k?.GetValue("AppsUseLightTheme");
+            return v is int i && i == 1;
+        }
+        catch (Exception ex) { AppLog.Trace("Theme.ReadSystem", ex); return false; }
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -539,7 +577,79 @@ public partial class MainWindow : Window
                 case "setStartupEnabled":
                     {
                         bool enabled = GetOptBool(root, "enabled") ?? false;
-                        actionRes = await Task.Run(() => StartupService.SetEnabled(enabled));
+                        bool? trayOnly = GetOptBool(root, "trayOnly");
+                        actionRes = await Task.Run(() => StartupService.SetEnabled(enabled, trayOnly));
+                        PushSettingsToWeb();
+                        break;
+                    }
+                case "openSettingsFolder":
+                    {
+                        try
+                        {
+                            Directory.CreateDirectory(SettingsService.SettingsDirectory);
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                            {
+                                FileName = SettingsService.SettingsDirectory,
+                                UseShellExecute = true
+                            });
+                            actionRes = (true, "Opened settings folder.");
+                        }
+                        catch (Exception ex) { actionRes = (false, ex.Message); }
+                        break;
+                    }
+                case "openDiagLog":
+                    {
+                        try
+                        {
+                            if (!File.Exists(AppLog.LogFilePath))
+                            {
+                                actionRes = (false, "No diagnostic log file yet (enable Diagnostic Logging and wait for events).");
+                            }
+                            else
+                            {
+                                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                                {
+                                    FileName = AppLog.LogFilePath,
+                                    UseShellExecute = true
+                                });
+                                actionRes = (true, "Opened diagnostic log.");
+                            }
+                        }
+                        catch (Exception ex) { actionRes = (false, ex.Message); }
+                        break;
+                    }
+                case "resetSettings":
+                    {
+                        bool keepPlugins = GetOptBool(root, "keepPlugins") ?? true;
+                        SettingsService.Update(s =>
+                        {
+                            var savedNodes = keepPlugins ? s.PluginNodes.ToList() : new List<PluginNodeConfig>();
+                            var savedPaths = keepPlugins ? s.VstSearchPaths.ToList() : new List<string>
+                            {
+                                @"C:\Program Files\Common Files\VST3",
+                                @"C:\Program Files\VSTPlugins",
+                                @"C:\Program Files\Steinberg\VSTPlugins"
+                            };
+                            bool savedPlugEn = keepPlugins && s.PluginSupportEnabled;
+                            var def = new AppSettings();
+                            s.HideSelf = def.HideSelf; s.HideSystemSounds = def.HideSystemSounds;
+                            s.GroupByApp = def.GroupByApp; s.GroupDevices = def.GroupDevices; s.GroupApps = def.GroupApps;
+                            s.ShowOffline = def.ShowOffline; s.ShowLegacyMap = def.ShowLegacyMap;
+                            s.ShowAsio = def.ShowAsio; s.ShowKs = def.ShowKs;
+                            s.ShowLoadedApiLinks = def.ShowLoadedApiLinks; s.ShowRouterBridges = def.ShowRouterBridges;
+                            s.FlowFilter = def.FlowFilter; s.PollIntervalMs = def.PollIntervalMs;
+                            s.AutoCheckUpdates = def.AutoCheckUpdates; s.Theme = def.Theme;
+                            s.CloseToTray = def.CloseToTray; s.AutoStartTrayOnly = def.AutoStartTrayOnly;
+                            s.ConfirmBeforeDelete = def.ConfirmBeforeDelete; s.CompactNodeCards = def.CompactNodeCards;
+                            s.AutoFitOnFirstLoad = def.AutoFitOnFirstLoad; s.ShowEdgeAnimations = def.ShowEdgeAnimations;
+                            s.SmoothZoom = def.SmoothZoom; s.ShowTooltips = def.ShowTooltips;
+                            s.DiagnosticLogging = def.DiagnosticLogging;
+                            s.PinnedNodeIds.Clear(); s.HiddenNodeIds.Clear(); s.NodeOrder.Clear();
+                            s.PluginNodes = savedNodes; s.VstSearchPaths = savedPaths; s.PluginSupportEnabled = savedPlugEn;
+                        });
+                        ApplyWindowTheme();
+                        PushSettingsToWeb();
+                        actionRes = (true, keepPlugins ? "UI settings reset to defaults (VST plugins preserved)." : "All settings reset to defaults.");
                         break;
                     }
                 case "playTestTone":
@@ -588,7 +698,7 @@ public partial class MainWindow : Window
                                     UseShellExecute = true
                                 });
                             }
-                            catch { }
+                            catch (Exception ex) { AppLog.Trace("MainWindow.OpenUrl", ex); }
                         }
                         return;
                     }
@@ -636,6 +746,20 @@ public partial class MainWindow : Window
                             if (GetOptBool(sd, "showLoadedApiLinks") is bool b10) s.ShowLoadedApiLinks = b10;
                             if (GetOptBool(sd, "showRouterBridges") is bool b11) s.ShowRouterBridges = b11;
                             if (GetOptBool(sd, "autoCheckUpdates") is bool b12) s.AutoCheckUpdates = b12;
+                            if (GetOptBool(sd, "closeToTray") is bool b13) s.CloseToTray = b13;
+                            if (GetOptBool(sd, "autoStartTrayOnly") is bool b14) s.AutoStartTrayOnly = b14;
+                            if (GetOptBool(sd, "confirmBeforeDelete") is bool b15) s.ConfirmBeforeDelete = b15;
+                            if (GetOptBool(sd, "compactNodeCards") is bool b16) s.CompactNodeCards = b16;
+                            if (GetOptBool(sd, "autoFitOnFirstLoad") is bool b17) s.AutoFitOnFirstLoad = b17;
+                            if (GetOptBool(sd, "showEdgeAnimations") is bool b18) s.ShowEdgeAnimations = b18;
+                            if (GetOptBool(sd, "smoothZoom") is bool b19) s.SmoothZoom = b19;
+                            if (GetOptBool(sd, "showTooltips") is bool b20) s.ShowTooltips = b20;
+                            if (GetOptBool(sd, "diagnosticLogging") is bool b21) { s.DiagnosticLogging = b21; AppLog.Enabled = b21; }
+                            if (sd.TryGetProperty("theme", out var thEl) && thEl.ValueKind == JsonValueKind.String)
+                            {
+                                string th = (thEl.GetString() ?? "dark").ToLowerInvariant();
+                                if (th is "dark" or "light" or "system") s.Theme = th;
+                            }
                             if (sd.TryGetProperty("flowFilter", out var v) && v.ValueKind == JsonValueKind.String) s.FlowFilter = v.GetString() ?? "all";
                             if (sd.TryGetProperty("pollIntervalMs", out v) && v.TryGetInt32(out int ms))
                             {
@@ -657,6 +781,8 @@ public partial class MainWindow : Window
                                 s.NodeOrder = map;
                             }
                         });
+                        ApplyWindowTheme();
+                        if (Application.Current is App curApp) curApp.ApplyThemeToTrayMixer();
                     }
                     return;
             }
@@ -801,11 +927,15 @@ public partial class MainWindow : Window
     internal void PushSettingsToWeb()
     {
         if (!_webReady || WebView.CoreWebView2 == null) return;
+        var st = StartupService.GetStartupState();
         string json = JsonSerializer.Serialize(new
         {
             type = "settings",
             data = SettingsService.Current,
             path = SettingsService.SettingsFilePath,
+            logPath = AppLog.LogFilePath,
+            startupEnabled = st.enabled,
+            startupTrayOnly = st.trayOnly,
             appVersion = UpdateService.GetCurrentVersionString(),
             appFlavor = UpdateService.IsSelfContained() ? "Self-Contained" : "Framework-Dependent"
         }, _jsonOptions);
@@ -831,6 +961,6 @@ public partial class MainWindow : Window
                 WebView.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
             WebView?.Dispose();
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("MainWindow.OnClosed", ex); }
     }
 }

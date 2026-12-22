@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 
+using AudioRouteMap.Services;
+
 namespace AudioRouteMap.Native;
 
 /// <summary>
@@ -128,7 +130,7 @@ internal static class AudioPolicyConfigClient
                     return UnpackDeviceId(Marshal.PtrToStringUni(raw, (int)len) ?? "");
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("AudioPolicyConfigCom#1", ex); }
         finally
         {
             if (hOut != IntPtr.Zero) WindowsDeleteString(hOut);

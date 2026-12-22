@@ -198,7 +198,7 @@ internal sealed class KernelDeviceCollector
                         var fvi = FileVersionInfo.GetVersionInfo(resolved);
                         info.DriverBinaryVersion = fvi.FileVersion ?? "";
                     }
-                    catch { }
+                    catch (Exception ex) { AppLog.Trace("KernelDeviceCollector#1", ex); }
                 }
             }
         }

@@ -4,6 +4,8 @@ using System.Text;
 using Forms = System.Windows.Forms;
 using Drawing = System.Drawing;
 
+using AudioRouteMap.Services;
+
 namespace AudioRouteMap.Native;
 
 /// <summary>
@@ -371,22 +373,39 @@ internal sealed unsafe class Vst2Host : IDisposable
 
     public void ProcessStereo(float* inL, float* inR, float* outL, float* outR, int frames)
     {
+        float** inArr = stackalloc float*[2];
+        float** outArr = stackalloc float*[2];
+        inArr[0] = inL; inArr[1] = inR;
+        outArr[0] = outL; outArr[1] = outR;
+        ProcessMulti(inArr, 2, outArr, 2, frames);
+    }
+
+    /// <summary>
+    /// True multi-channel VST 2.4 processing (mono, stereo, quad, 5.1, 7.1, up to NumInputs/NumOutputs).
+    /// Binds real caller planar float32 buffers directly for all supplied channels with zero heap allocations.
+    /// </summary>
+    public void ProcessMulti(float** inChs, int inCount, float** outChs, int outCount, int frames)
+    {
         if (!_isProcessing || _isDisposed || _processReplacing == null || _effectPtr == IntPtr.Zero)
             return;
 
-        if (frames <= 0) return;
+        if (frames <= 0 || inChs == null || outChs == null || inCount <= 0 || outCount <= 0) return;
 
         int inCh = Math.Max(2, NumInputs);
         int outCh = Math.Max(2, NumOutputs);
 
-        // Guard >2ch plugins against overrun if a driver delivers a block larger than BlockSize
-        if (frames > BlockSize && (inCh > 2 || outCh > 2))
+        // Guard against buffer overrun if a driver delivers a block larger than BlockSize
+        if (frames > BlockSize)
         {
             int pos = 0;
+            float** subIn = stackalloc float*[inCount];
+            float** subOut = stackalloc float*[outCount];
             while (pos < frames)
             {
                 int chunk = Math.Min(BlockSize, frames - pos);
-                ProcessStereo(inL + pos, inR + pos, outL + pos, outR + pos, chunk);
+                for (int c = 0; c < inCount; c++) subIn[c] = inChs[c] + pos;
+                for (int c = 0; c < outCount; c++) subOut[c] = outChs[c] + pos;
+                ProcessMulti(subIn, inCount, subOut, outCount, chunk);
                 pos += chunk;
             }
             return;
@@ -395,31 +414,49 @@ internal sealed unsafe class Vst2Host : IDisposable
         float** inPtrs = (float**)_inPtrArray;
         float** outPtrs = (float**)_outPtrArray;
 
-        inPtrs[0] = inL;
-        inPtrs[1] = inR;
-        for (int i = 2; i < inCh; i++)
+        for (int i = 0; i < inCh; i++)
         {
-            int idx = i - 2;
-            float* p = (float*)_extraInHandles![idx].AddrOfPinnedObject();
-            int clr = Math.Min(frames, BlockSize);
-            for (int s = 0; s < clr; s++) p[s] = 0f;
-            inPtrs[i] = p;
+            if (i < inCount && inChs[i] != null)
+            {
+                inPtrs[i] = inChs[i];
+            }
+            else if (i >= 2 && _extraInHandles != null && (i - 2) < _extraInHandles.Length)
+            {
+                float* p = (float*)_extraInHandles[i - 2].AddrOfPinnedObject();
+                int clr = Math.Min(frames, BlockSize);
+                for (int s = 0; s < clr; s++) p[s] = 0f;
+                inPtrs[i] = p;
+            }
+            else
+            {
+                inPtrs[i] = inChs[0];
+            }
         }
 
-        outPtrs[0] = outL;
-        outPtrs[1] = outR;
-        for (int i = 2; i < outCh; i++)
+        for (int i = 0; i < outCh; i++)
         {
-            int idx = i - 2;
-            outPtrs[i] = (float*)_extraOutHandles![idx].AddrOfPinnedObject();
+            if (i < outCount && outChs[i] != null)
+            {
+                outPtrs[i] = outChs[i];
+            }
+            else if (i >= 2 && _extraOutHandles != null && (i - 2) < _extraOutHandles.Length)
+            {
+                outPtrs[i] = (float*)_extraOutHandles[i - 2].AddrOfPinnedObject();
+            }
+            else
+            {
+                outPtrs[i] = outChs[0];
+            }
         }
 
         _processReplacing(_effectPtr, inPtrs, outPtrs, frames);
 
-        // If mono output plugin, mirror L to R
-        if (NumOutputs == 1)
+        // If mono output plugin driving stereo+, mirror L to R
+        if (NumOutputs == 1 && outCount > 1 && outChs[1] != null)
         {
-            for (int s = 0; s < frames; s++) outR[s] = outL[s];
+            float* l = outChs[0];
+            float* r = outChs[1];
+            for (int s = 0; s < frames; s++) r[s] = l[s];
         }
 
         _samplePos += frames;
@@ -454,7 +491,7 @@ internal sealed unsafe class Vst2Host : IDisposable
                     return "P:" + Convert.ToBase64String(bytes);
                 }
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("Vst2.GetState", ex); }
         }
         return null;
     }
@@ -484,7 +521,7 @@ internal sealed unsafe class Vst2Host : IDisposable
                         _setParameter(_effectPtr, i, vals[i]);
                 }
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("Vst2.SetState", ex); }
         }
     }
 
@@ -575,7 +612,7 @@ internal sealed unsafe class Vst2Host : IDisposable
                         if (!_isDisposed && _effectPtr != IntPtr.Zero)
                             Dispatch(EffEditIdle, 0, IntPtr.Zero, IntPtr.Zero, 0f);
                     }
-                    catch { }
+                    catch (Exception ex) { AppLog.Trace("Vst2.EffEditIdle", ex); }
                     finally { Monitor.Exit(_dispatchLock); }
                 };
                 _editorIdleTimer.Start();
@@ -587,7 +624,7 @@ internal sealed unsafe class Vst2Host : IDisposable
         catch (Exception ex)
         {
             LastEditorError = ex.ToString();
-            try { VstUiThread.Invoke(() => CloseEditorInternal(saveState: false)); } catch { }
+            try { VstUiThread.Invoke(() => CloseEditorInternal(saveState: false)); } catch (Exception ceEx) { AppLog.Trace("Vst2.CloseAfterOpenFail", ceEx); }
             return (false, $"Failed to open plugin editor: {ex.Message}");
         }
     }
@@ -617,7 +654,7 @@ internal sealed unsafe class Vst2Host : IDisposable
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("Vst2.CloseEditorInternal", ex); }
         _editorForm = null;
     }
 
@@ -630,8 +667,8 @@ internal sealed unsafe class Vst2Host : IDisposable
                 var form = _editorForm;
                 if (form != null && !form.IsDisposed)
                 {
-                    try { form.Close(); } catch { }
-                    try { form.Dispose(); } catch { }
+                    try { form.Close(); } catch (Exception cEx) { AppLog.Trace("Vst2.FormClose", cEx); }
+                    try { form.Dispose(); } catch (Exception dEx) { AppLog.Trace("Vst2.FormDispose", dEx); }
                 }
                 else
                 {
@@ -639,7 +676,7 @@ internal sealed unsafe class Vst2Host : IDisposable
                 }
             });
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("Vst2.CloseEditorFromAnyThread", ex); }
     }
 
     public void StopProcessing()
@@ -724,7 +761,7 @@ internal sealed unsafe class Vst2Host : IDisposable
             else
                 form.ClientSize = new Drawing.Size(width, height);
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("Vst2.ResizeEditorWindow", ex); }
     }
 
     private void UpdateTimeInfo()
@@ -784,8 +821,8 @@ internal sealed unsafe class Vst2Host : IDisposable
                 var form = _editorForm;
                 if (form != null && !form.IsDisposed)
                 {
-                    try { form.Close(); } catch { }
-                    try { form.Dispose(); } catch { }
+                    try { form.Close(); } catch (Exception ex) { AppLog.Trace("Vst2Host#1", ex); }
+                    try { form.Dispose(); } catch (Exception ex) { AppLog.Trace("Vst2Host#2", ex); }
                 }
                 CloseEditorInternal(saveState: false);
 
@@ -800,7 +837,7 @@ internal sealed unsafe class Vst2Host : IDisposable
                             Dispatch(EffClose, 0, IntPtr.Zero, IntPtr.Zero, 0f);
                         }
                     }
-                    catch { }
+                    catch (Exception ex) { AppLog.Trace("Vst2.DisposeDispatch", ex); }
                     _dispatcher = null;
                     _processReplacing = null;
                     _setParameter = null;
@@ -814,7 +851,7 @@ internal sealed unsafe class Vst2Host : IDisposable
                 _hModule = IntPtr.Zero;
             });
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("Vst2.Dispose", ex); }
 
         if (_inPtrArray != IntPtr.Zero) { Marshal.FreeHGlobal(_inPtrArray); _inPtrArray = IntPtr.Zero; }
         if (_outPtrArray != IntPtr.Zero) { Marshal.FreeHGlobal(_outPtrArray); _outPtrArray = IntPtr.Zero; }

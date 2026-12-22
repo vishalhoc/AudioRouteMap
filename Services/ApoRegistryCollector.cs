@@ -176,7 +176,7 @@ internal sealed class ApoRegistryCollector
                     ep.HasOffloadApos = true;
             }
         }
-        catch { }
+        catch (Exception ex) { AppLog.Trace("ApoRegistryCollector#1", ex); }
     }
 
     private bool IsRegisteredApoOrClsid(string guid)
@@ -241,7 +241,7 @@ internal sealed class ApoRegistryCollector
                     info.FileVersion = fvi.FileVersion ?? "";
                     info.CompanyName = fvi.CompanyName ?? "";
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Trace("ApoRegistryCollector#2", ex); }
             }
         }
 

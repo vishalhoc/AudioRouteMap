@@ -105,13 +105,13 @@ internal static unsafe class TestToneService
                 Thread.Sleep(80); // let final buffer drain cleanly
                 client.Stop();
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("TestToneService#1", ex); }
             finally
             {
-                if (render != null) try { Marshal.ReleaseComObject(render); } catch { }
-                if (client != null) try { Marshal.ReleaseComObject(client); } catch { }
-                if (dev != null) try { Marshal.ReleaseComObject(dev); } catch { }
-                if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
+                if (render != null) try { Marshal.ReleaseComObject(render); } catch (Exception ex) { AppLog.Trace("TestToneService#2", ex); }
+                if (client != null) try { Marshal.ReleaseComObject(client); } catch (Exception ex) { AppLog.Trace("TestToneService#3", ex); }
+                if (dev != null) try { Marshal.ReleaseComObject(dev); } catch (Exception ex) { AppLog.Trace("TestToneService#4", ex); }
+                if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch (Exception ex) { AppLog.Trace("TestToneService#5", ex); }
                 if (fmtPtr != IntPtr.Zero) Marshal.FreeHGlobal(fmtPtr);
                 if (mixPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mixPtr);
                 Interlocked.Exchange(ref _isPlaying, 0);

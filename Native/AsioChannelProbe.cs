@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Text;
 
+using AudioRouteMap.Services;
+
 namespace AudioRouteMap.Native;
 
 internal sealed class AsioChannelDescriptor
@@ -137,7 +139,7 @@ internal static unsafe class AsioChannelProbe
                     if (GetVtbl<GetSampleRateFn>(pAsio, 13)(pAsio, out double sr) == 0 && double.IsFinite(sr) && sr > 0)
                         result.SampleRate = sr;
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Trace("AsioChannelProbe#1", ex); }
 
                 try
                 {
@@ -148,7 +150,7 @@ internal static unsafe class AsioChannelProbe
                         result.PreferredBuffer = prefB;
                     }
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Trace("AsioChannelProbe#2", ex); }
 
                 var getInfo = GetVtbl<GetChannelInfoFn>(pAsio, 18);
                 for (int i = 0; i < result.InputChannels; i++)
@@ -173,7 +175,7 @@ internal static unsafe class AsioChannelProbe
             {
                 if (pAsio != IntPtr.Zero)
                 {
-                    try { GetVtbl<ReleaseFn>(pAsio, 2)(pAsio); } catch { }
+                    try { GetVtbl<ReleaseFn>(pAsio, 2)(pAsio); } catch (Exception ex) { AppLog.Trace("AsioChannelProbe#3", ex); }
                 }
             }
         })

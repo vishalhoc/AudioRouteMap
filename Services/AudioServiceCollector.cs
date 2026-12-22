@@ -113,7 +113,7 @@ internal sealed class AudioServiceCollector
                     LoadedAudioDlls = modules
                 });
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("AudioServiceCollector#1", ex); }
             finally { proc.Dispose(); }
         }
 
@@ -184,7 +184,7 @@ internal sealed class AudioServiceCollector
                 memMb = Math.Round(p.WorkingSet64 / (1024.0 * 1024.0), 1);
                 threads = p.Threads.Count;
             }
-            catch { }
+            catch (Exception ex) { AppLog.Trace("AudioServiceCollector#2", ex); }
         }
 
         return new AudioServiceInfo
