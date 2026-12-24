@@ -4,10 +4,11 @@ namespace AudioRouteMap.Services;
 
 internal sealed class AudioGraphBuilder
 {
-    private const float LiveSignalThreshold = 0.00005f;
+    internal const float LiveSignalThreshold = 0.001f; // -60 dBFS unified silence floor (matches UI meter floor)
 
     public AudioRoutingGraph Build(AudioSnapshot snap)
     {
+        snap.LiveSignalThreshold = LiveSignalThreshold;
         var graph = new AudioRoutingGraph();
         var nodesById = new Dictionary<string, GraphNode>(StringComparer.OrdinalIgnoreCase);
         var edgesById = new Dictionary<string, GraphEdge>(StringComparer.OrdinalIgnoreCase);
@@ -644,6 +645,7 @@ internal sealed class AudioGraphBuilder
                 !sess.HasSessionMeter &&
                 sess.State == "Active" &&
                 !sess.IsMuted &&
+                sess.VolumeScalar > 0.001f &&
                 epHasLive &&
                 activeUnmutedByEp.TryGetValue(sess.EndpointId, out var activeList) &&
                 activeList.Count == 1;
@@ -651,49 +653,99 @@ internal sealed class AudioGraphBuilder
             float effectivePeak = sess.PeakLevel > LiveSignalThreshold
                 ? sess.PeakLevel
                 : (singleUnmeteredSource ? epPeak : 0f);
-            bool liveAudio = effectivePeak > LiveSignalThreshold;
+            bool liveAudio = !sess.IsMuted && effectivePeak > LiveSignalThreshold;
             bool isActive = liveAudio || sess.State == "Active";
 
             string appNodeId = $"app:{sess.Key}";
+            string activeApi = string.IsNullOrWhiteSpace(sess.ActiveApi) ? "WASAPI" : sess.ActiveApi;
+            string legacyList = sess.LoadedLegacyDlls != null && sess.LoadedLegacyDlls.Count > 0
+                ? string.Join(", ", sess.LoadedLegacyDlls)
+                : "";
             string apiList = string.Join(", ", sess.DetectedAudioApis);
             string volStr = sess.IsMuted ? "MUTED" : $"Vol {Math.Round(sess.VolumeScalar * 100)}%";
-            string peakStr = liveAudio
-                ? (singleUnmeteredSource ? $" · EP {FormatDbfs(effectivePeak)}" : $" · {FormatDbfs(effectivePeak)}")
-                : "";
             string peakMetric = singleUnmeteredSource
                 ? $"{FormatDbfs(effectivePeak)} (via endpoint meter; per-session meter reported 0ch)"
                 : FormatDbfs(sess.PeakLevel);
 
+            string shortEp = sess.EndpointName;
+            int epParen = shortEp.IndexOf(" (", StringComparison.Ordinal);
+            if (epParen > 0) shortEp = shortEp[..epParen].Trim();
+            string dirArrow = sess.DataFlow == "Capture" ? "←" : "→";
+            string appTitle = !string.IsNullOrWhiteSpace(sess.FriendlyAppName) ? sess.FriendlyAppName : sess.ProcessName;
+
+            string appBadge = isSelf ? "SELF"
+                : (sess.IsMuted ? "MUTED"
+                : (liveAudio ? "LIVE"
+                : (sess.State.Equals("Active", StringComparison.OrdinalIgnoreCase) ? "OPEN"
+                : sess.State.ToUpperInvariant())));
+
             if (string.IsNullOrEmpty(sess.IconDataUrl) && !isSys && !string.IsNullOrEmpty(sess.ExePath))
                 sess.IconDataUrl = ProcessInspector.TryGetAppIconDataUrl(sess.ExePath);
 
-            AddOrGetNode(new GraphNode
+            var appMetrics = new Dictionary<string, string>
+            {
+                ["PID"] = sess.ProcessId.ToString(),
+                ["Process"] = sess.ProcessName,
+                ["ActiveAPI"] = activeApi,
+                ["APIs"] = activeApi,
+                ["LoadedDLLs"] = legacyList,
+                ["Endpoint"] = sess.EndpointName,
+                ["EndpointShort"] = shortEp,
+                ["Volume"] = volStr,
+                ["VolPct"] = Math.Round(sess.VolumeScalar * 100).ToString(),
+                ["Muted"] = sess.IsMuted ? "true" : "false",
+                ["Peak"] = peakMetric,
+                ["IsSelf"] = isSelf ? "true" : "false",
+                ["IsSystemSounds"] = isSys ? "true" : "false",
+                ["SingleUnmetered"] = singleUnmeteredSource ? "true" : "false",
+                ["RoutePending"] = sess.RoutePendingRestart ? "true" : "false"
+            };
+            if (sess.ChannelPeaks != null && sess.ChannelPeaks.Count >= 2)
+            {
+                appMetrics["PeakL"] = sess.ChannelPeaks[0].ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+                appMetrics["PeakR"] = sess.ChannelPeaks[1].ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if (!string.IsNullOrWhiteSpace(sess.WindowTitle) &&
+                !sess.WindowTitle.Equals(appTitle, StringComparison.OrdinalIgnoreCase) &&
+                !sess.WindowTitle.Equals(sess.ProcessName, StringComparison.OrdinalIgnoreCase))
+            {
+                appMetrics["WindowTitle"] = sess.WindowTitle;
+            }
+
+            var appNode = AddOrGetNode(new GraphNode
             {
                 Id = appNodeId,
                 Layer = 0,
                 LayerName = "Applications",
                 Category = "App",
                 Flow = sess.DataFlow,
-                Title = sess.ProcessName,
-                Subtitle = $"PID {sess.ProcessId} · {apiList} · {volStr}{peakStr}",
-                Badge = isSelf ? "SELF" : (liveAudio ? "AUDIO" : sess.State.ToUpperInvariant()),
+                Title = appTitle,
+                Subtitle = $"{dirArrow} {shortEp} · PID {sess.ProcessId} · {activeApi}",
+                Badge = appBadge,
                 State = sess.State,
                 IsActiveSignal = isActive,
                 HasLiveAudio = liveAudio,
                 PeakLevel = effectivePeak,
                 RefType = "Session",
                 RefId = sess.Key,
-                Metrics = new Dictionary<string, string>
-                {
-                    ["PID"] = sess.ProcessId.ToString(),
-                    ["APIs"] = apiList,
-                    ["Volume"] = volStr,
-                    ["Muted"] = sess.IsMuted.ToString(),
-                    ["Peak"] = peakMetric,
-                    ["IsSelf"] = isSelf ? "true" : "false",
-                    ["IsSystemSounds"] = isSys ? "true" : "false"
-                }
+                Metrics = appMetrics
             });
+
+            if (sess.RoutePendingRestart)
+            {
+                appNode.HealthIssues.Add($"Route change pending — restart '{appTitle}' to move stream from '{shortEp}'");
+                if (appNode.HealthLevel != "error") appNode.HealthLevel = "warn";
+            }
+            if (sess.IsMuted && sess.State == "Active")
+            {
+                appNode.HealthIssues.Add($"App is MUTED while session is open on '{shortEp}'");
+                if (appNode.HealthLevel != "error") appNode.HealthLevel = "warn";
+            }
+            else if (!sess.IsMuted && sess.VolumeScalar <= 0.001f && sess.State == "Active")
+            {
+                appNode.HealthIssues.Add($"App volume is 0% while session is open on '{shortEp}'");
+                if (appNode.HealthLevel != "error") appNode.HealthLevel = "warn";
+            }
 
             // Connect through ONE primary WASAPI API hub node (avoids false 3-way parallel splits for apps that load winmm/dsound DLLs)
             string wasapiHubId = $"wasapi:{sess.DataFlow}:{sess.EndpointId}";
@@ -797,7 +849,7 @@ internal sealed class AudioGraphBuilder
                 bool busHasAudio = bus.PeakLevel > LiveSignalThreshold;
                 bool busActive = busHasAudio || feedingStrips.Any(st =>
                     st.PeakLevel > LiveSignalThreshold ||
-                    snap.Sessions.Any(s => s.EndpointId == st.SourceEndpointId && s.State == "Active"));
+                    activeEpIds.Contains(st.SourceEndpointId));
 
                 bool busSignal = !bus.IsMuted && busActive;
                 bool busLive = !bus.IsMuted && busHasAudio;
@@ -857,7 +909,7 @@ internal sealed class AudioGraphBuilder
                     // Strictly measured strip level (VBVMR_GetLevel on this exact strip!)
                     bool stLive = !bus.IsMuted && !st.IsMuted && st.PeakLevel > LiveSignalThreshold;
                     bool stActive = stLive || (!bus.IsMuted && !st.IsMuted &&
-                        snap.Sessions.Any(s => s.EndpointId == st.SourceEndpointId && s.State == "Active"));
+                        activeEpIds.Contains(st.SourceEndpointId));
 
                     string stGain = st.IsMuted ? "MUTED" : $"{st.GainDb:+0.#;-0.#;0}dB";
                     AddEdge($"ep:{st.SourceEndpointId}", busNodeId, "Render", $"{st.Name} ({stGain}) → {bus.BusId}", stActive, stLive, "RouterIn");
@@ -920,6 +972,39 @@ internal sealed class AudioGraphBuilder
             }
         }
 
+        // 5b. Windows "Listen to this device" (Capture -> Render loopback sidetone wires)
+        var defRenderEp = snap.Endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Render" && e.IsDefaultConsole)
+            ?? snap.Endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Render");
+        foreach (var capEp in snap.Endpoints)
+        {
+            if (capEp.DataFlow != "Capture" || !capEp.ListenEnabled) continue;
+            var tgtEp = !string.IsNullOrWhiteSpace(capEp.ListenTargetEndpointId)
+                ? (epById.TryGetValue(capEp.ListenTargetEndpointId, out var matched) ? matched : null)
+                : defRenderEp;
+            if (tgtEp == null) continue;
+            float micPeak = capEp.PeakMeter?.MasterPeak ?? 0f;
+            bool micLive = capEp.State == "Active" && capEp.Volume?.IsMuted != true && micPeak > LiveSignalThreshold;
+            bool micAct = capEp.State == "Active" && capEp.Volume?.IsMuted != true;
+            string tgtLabel = string.IsNullOrWhiteSpace(capEp.ListenTargetEndpointId)
+                ? $"Listen → Default ({tgtEp.FriendlyName})"
+                : $"Listen → {tgtEp.FriendlyName}";
+            AddEdge($"ep:{capEp.Id}", $"ep:{tgtEp.Id}", "Bidirectional", tgtLabel, micAct, micLive, "ListenThrough");
+            if (nodesById.TryGetValue($"ep:{capEp.Id}", out var cn))
+            {
+                cn.Metrics["ListenTo"] = tgtEp.FriendlyName;
+                cn.Metrics["ListenEnabled"] = "true";
+            }
+            if (tgtEp.State != "Active")
+            {
+                if (nodesById.TryGetValue($"ep:{capEp.Id}", out var nd))
+                {
+                    string msg = $"Listen target '{tgtEp.FriendlyName}' is {tgtEp.State}";
+                    if (!nd.HealthIssues.Contains(msg, StringComparer.OrdinalIgnoreCase)) nd.HealthIssues.Add(msg);
+                    if (nd.HealthLevel != "error") nd.HealthLevel = "warn";
+                }
+            }
+        }
+
         // 6. Virtual Cable internal loopback paths (e.g. VB-Audio Virtual Cable, Hi-Fi Cable — NOT Voicemeeter VAIO)
         // Render cable endpoint(s) -> kernel driver DMA ring buffer -> Capture cable endpoint(s)
         var virtualCableLoopEdges = new List<(KernelDeviceInfo Kd, AudioEndpointInfo Ren, AudioEndpointInfo Cap, GraphEdge Edge)>();
@@ -954,7 +1039,7 @@ internal sealed class AudioGraphBuilder
                 float rPeak = ren.PeakMeter?.MasterPeak ?? 0f;
                 bool rMuted = ren.Volume?.IsMuted == true;
                 bool rLive = !rMuted && rPeak > LiveSignalThreshold;
-                bool rActive = rLive || (!rMuted && snap.Sessions.Any(s => s.EndpointId == ren.Id && s.State == "Active"));
+                bool rActive = rLive || (!rMuted && activeEpIds.Contains(ren.Id));
                 if (rActive) anyRenActive = true;
                 if (rLive) anyRenLive = true;
                 if (rPeak > maxRenPeak) maxRenPeak = rPeak;
@@ -1147,6 +1232,61 @@ internal sealed class AudioGraphBuilder
         // 7. Universal Health & Mismatch Diagnostics pass
         RunHealthDiagnostics(snap, graph, nodesById, epById, kernelById, activeUnmutedByEp, virtualCableLoopEdges);
 
+        // 8. 0 dBFS / Clipping / HOT ceiling checks across ALL live metered nodes (Apps, Endpoints, VM Buses, VST/DSP Plugins)
+        const float ClipThreshold = 0.985f; // >= -0.13 dBFS (hits clean digital ceiling)
+        const float HotThreshold = 0.89f;   // >= -1.0 dBFS (approaching clean limit)
+        foreach (var n in graph.Nodes)
+        {
+            if (n.Category is not ("App" or "EndpointRender" or "EndpointCapture" or "RouterBus" or "Plugin")) continue;
+            if (n.PeakLevel >= ClipThreshold)
+            {
+                string clipMsg = $"CLIPPING / 0 dBFS limit reached ({FormatDbfs(n.PeakLevel)}) — reduce gain or volume to prevent distortion";
+                if (!n.HealthIssues.Contains(clipMsg, StringComparer.OrdinalIgnoreCase))
+                    n.HealthIssues.Insert(0, clipMsg);
+                n.HealthLevel = "error";
+                n.Metrics["ClipState"] = "CLIP";
+            }
+            else if (n.PeakLevel >= HotThreshold)
+            {
+                string hotMsg = $"Near 0 dBFS clean limit ({FormatDbfs(n.PeakLevel)}) — leave ~1 dB headroom";
+                if (!n.HealthIssues.Contains(hotMsg, StringComparer.OrdinalIgnoreCase))
+                    n.HealthIssues.Add(hotMsg);
+                if (n.HealthLevel != "error") n.HealthLevel = "warn";
+                n.Metrics["ClipState"] = "HOT";
+            }
+        }
+
+        // Check missing ASIO DLLs & plugin Xruns / high CPU
+        foreach (var asio in snap.LegacyApis.AsioDrivers)
+        {
+            bool exists = asio.DriverExists || (!string.IsNullOrEmpty(asio.DllPath) && System.IO.File.Exists(asio.DllPath));
+            if (!exists && nodesById.TryGetValue($"asio:{asio.Name}", out var aNode))
+            {
+                string msg = $"Missing ASIO DLL: {asio.DllPath} — reinstall or remove stale registry entry";
+                if (!aNode.HealthIssues.Contains(msg, StringComparer.OrdinalIgnoreCase)) aNode.HealthIssues.Add(msg);
+                aNode.HealthLevel = "error";
+            }
+        }
+        if (snap.Plugins?.Enabled == true && snap.Plugins.RuntimeStates != null)
+        {
+            foreach (var (pid, rt) in snap.Plugins.RuntimeStates)
+            {
+                if (!nodesById.TryGetValue($"plugin:{pid}", out var pNode)) continue;
+                if (rt.IsRunning && rt.Xruns > 0)
+                {
+                    string msg = $"DSP buffer underruns/overruns: {rt.Xruns} XRUNs — increase buffer size to stop clicks/glitches";
+                    if (!pNode.HealthIssues.Contains(msg, StringComparer.OrdinalIgnoreCase)) pNode.HealthIssues.Add(msg);
+                    if (pNode.HealthLevel != "error") pNode.HealthLevel = "warn";
+                }
+                if (rt.IsRunning && rt.CpuPct >= 75.0)
+                {
+                    string msg = $"High DSP CPU usage ({rt.CpuPct:0.#}%) — risk of dropouts";
+                    if (!pNode.HealthIssues.Contains(msg, StringComparer.OrdinalIgnoreCase)) pNode.HealthIssues.Add(msg);
+                    if (pNode.HealthLevel != "error") pNode.HealthLevel = "warn";
+                }
+            }
+        }
+
         return graph;
     }
 
@@ -1224,11 +1364,35 @@ internal sealed class AudioGraphBuilder
                     $"Exclusive stream active ({by}) while Allow Exclusive (Ex.A) is OFF");
             }
 
-            // 3. Muted while audio/sessions are active
+            // 3. Muted or 0% volume while audio/sessions are active
             if (ep.Volume?.IsMuted == true && (epPeak > LiveSignalThreshold || hasActiveSess))
             {
                 NodeIssue(epNodeId, "error",
                     $"Endpoint is MUTED while {(epPeak > LiveSignalThreshold ? "live audio is present" : "active session(s) are streaming")}");
+            }
+            else if (ep.Volume != null && !ep.Volume.IsMuted && ep.Volume.MasterScalar <= 0.001f && hasActiveSess)
+            {
+                NodeIssue(epNodeId, "warn",
+                    "Endpoint volume is at 0% while active session(s) are streaming (no audible sound)");
+            }
+
+            // 3b. High WASAPI engine latency warning (>= 20 ms)
+            if (ep.Latency != null && ep.Latency.DefaultDevicePeriodMs >= 20.0 && hasActiveSess)
+            {
+                NodeIssue(epNodeId, "warn",
+                    $"High latency: default period is {ep.Latency.DefaultDevicePeriodMs:0.#} ms (consider lower engine period or ASIO/Exclusive)");
+            }
+
+            // 3c. Bluetooth Hands-Free (HFP/HSP) low-bandwidth mono profile warning
+            if (!string.IsNullOrWhiteSpace(ep.Topology.HardwareDeviceId) &&
+                kernelById.TryGetValue(ep.Topology.HardwareDeviceId, out var btKd) &&
+                btKd.Bluetooth != null &&
+                (btKd.Bluetooth.ProfileName.Contains("HFP", StringComparison.OrdinalIgnoreCase) ||
+                 btKd.Bluetooth.ProfileName.Contains("HSP", StringComparison.OrdinalIgnoreCase)) &&
+                (epPeak > LiveSignalThreshold || hasActiveSess))
+            {
+                NodeIssue(epNodeId, "warn",
+                    $"Bluetooth {btKd.Bluetooth.ProfileName} active (mono low-bitrate call quality) — switch to A2DP Headphones for full stereo");
             }
 
             // 4. VB-Audio internal SR mismatch vs endpoint DeviceFormat SR
@@ -1325,6 +1489,10 @@ internal sealed class AudioGraphBuilder
                 {
                     NodeIssue(busNodeId, "error", $"Bus {bus.BusId} is MUTED while routed strip(s) have live audio");
                 }
+                if (bus.Kind == "Physical" && bus.SampleRate == 0 && !string.IsNullOrWhiteSpace(bus.DeviceName) && feedingStrips.Count > 0)
+                {
+                    NodeIssue(busNodeId, "error", $"Bus {bus.BusId} has 0 Hz / stopped engine for '{bus.DeviceName}' — restart Voicemeeter Audio Engine");
+                }
 
                 epById.TryGetValue(bus.TargetEndpointId, out var targetEp);
                 if (targetEp != null && targetEp.State != "Active" && (anyStripLive || feedingStrips.Count > 0))
@@ -1385,7 +1553,7 @@ internal sealed class AudioGraphBuilder
 
     private static string FormatDbfs(float peak)
     {
-        if (peak <= 1e-6f) return "-∞ dBFS";
+        if (peak <= 1e-3f) return "-∞ dBFS";
         double db = 20.0 * Math.Log10(peak);
         return $"{db:0.0} dBFS";
     }

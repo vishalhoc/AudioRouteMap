@@ -32,7 +32,7 @@ internal sealed class VoicemeeterClient : IDisposable
     private delegate int DSetParameters(string szParamScript);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Unicode)]
-    private delegate int DGetParameterStringW(string szParamName, StringBuilder szString);
+    private delegate int DGetParameterStringW([MarshalAs(UnmanagedType.LPStr)] string szParamName, StringBuilder szString);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet = CharSet.Ansi)]
     private delegate int DGetParameterStringA(string szParamName, StringBuilder szString);
@@ -209,12 +209,13 @@ internal sealed class VoicemeeterClient : IDisposable
         lock (_lock)
         {
             if (!_loggedIn) return false;
-            var sb = new StringBuilder(256);
+            var sb = new StringBuilder(1024);
             if (_getStrW != null && _getStrW(param, sb) == 0)
             {
                 val = sb.ToString().Trim();
                 return true;
             }
+            sb.Clear();
             if (_getStr != null && _getStr(param, sb) == 0)
             {
                 val = sb.ToString().Trim();
@@ -265,8 +266,8 @@ internal sealed class VoicemeeterClient : IDisposable
         int count = getNum();
         for (int i = 0; i < count; i++)
         {
-            var dn = new StringBuilder(256);
-            var hw = new StringBuilder(256);
+            var dn = new StringBuilder(512);
+            var hw = new StringBuilder(512);
             int tp = 0;
             int rc = getDescW != null ? getDescW(i, out tp, dn, hw) : (getDescA != null ? getDescA(i, out tp, dn, hw) : -1);
             if (rc == 0)

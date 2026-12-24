@@ -8,6 +8,7 @@ public sealed class AudioSnapshot
     public string UserName { get; set; } = "";
     public bool IsElevated { get; set; }
     public double CollectionDurationMs { get; set; }
+    public float LiveSignalThreshold { get; set; } = 0.001f; // -60 dBFS unified silence floor
 
     public List<AudioServiceInfo> AudioServices { get; set; } = new();
     public List<AudioEndpointInfo> Endpoints { get; set; } = new();
@@ -171,6 +172,9 @@ public sealed class AudioEndpointInfo
     public bool? DisableSysFx { get; set; }
     public bool? MicAgcEnabled { get; set; }
     public bool? MicLoudnessEnabled { get; set; }
+    public bool ListenEnabled { get; set; }
+    public string ListenTargetEndpointId { get; set; } = "";
+    public bool ListenOnBattery { get; set; } = true;
     public bool HasStandardApos { get; set; }
     public bool HasCompositeApos { get; set; }
     public bool HasOffloadApos { get; set; }
@@ -418,6 +422,8 @@ public sealed class AudioSessionInfo
     public string DataFlow { get; set; } = "";
     public int ProcessId { get; set; }
     public string ProcessName { get; set; } = "";
+    public string FriendlyAppName { get; set; } = "";
+    public string WindowTitle { get; set; } = "";
     public string ExePath { get; set; } = "";
     public string IconDataUrl { get; set; } = "";
     public string DisplayName { get; set; } = "";
@@ -429,10 +435,14 @@ public sealed class AudioSessionInfo
     public bool IsMuted { get; set; }
     public List<float> ChannelVolumes { get; set; } = new();
     public float PeakLevel { get; set; }
+    public List<float> ChannelPeaks { get; set; } = new();
     public bool HasSessionMeter { get; set; }
+    public string ActiveApi { get; set; } = "WASAPI";
     public string PersistedOutputEndpointId { get; set; } = "";
     public string PersistedInputEndpointId { get; set; } = "";
+    public bool RoutePendingRestart { get; set; }
     public List<string> DetectedAudioApis { get; set; } = new();
+    public List<string> LoadedLegacyDlls { get; set; } = new();
     public List<string> LoadedAudioModules { get; set; } = new();
 }
 

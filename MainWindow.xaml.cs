@@ -321,6 +321,14 @@ public partial class MainWindow : Window
                         actionRes = await Task.Run(() => _config.SetSysFxEnabled(epId, enabled));
                         break;
                     }
+                case "setRawEndpointMode":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        bool enableRaw = GetOptBool(root, "enableRaw") ?? true;
+                        bool isCapture = GetOptBool(root, "isCapture") ?? false;
+                        actionRes = await Task.Run(() => _config.SetRawEndpointMode(epId, enableRaw, isCapture));
+                        break;
+                    }
                 case "setVmParam":
                     {
                         string paramName = GetStr(root, "paramName");
@@ -407,6 +415,15 @@ public partial class MainWindow : Window
                         string epId = GetStr(root, "endpointId");
                         bool enabled = GetOptBool(root, "enabled") ?? false;
                         actionRes = await Task.Run(() => _config.SetMicLoudnessEnabled(epId, enabled));
+                        break;
+                    }
+                case "setMicListen":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        bool? enabled = GetOptBool(root, "enabled");
+                        string? tgtId = root.TryGetProperty("targetEndpointId", out var tg) && tg.ValueKind == JsonValueKind.String ? tg.GetString() : null;
+                        bool? onBat = GetOptBool(root, "onBattery");
+                        actionRes = await Task.Run(() => _config.SetMicListenMode(epId, enabled, tgtId, onBat));
                         break;
                     }
                 case "openTrayMixer":
@@ -540,6 +557,16 @@ public partial class MainWindow : Window
                             actionRes = await Task.Run(() => VstAudioEngine.Instance.OpenPluginEditor(id));
                         break;
                     }
+                case "setSessionChannelVolume":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        int pid = GetInt(root, "pid");
+                        string? sInst = root.TryGetProperty("sessionInstanceId", out var si) && si.ValueKind == JsonValueKind.String ? si.GetString() : null;
+                        int chIdx = GetInt(root, "channelIndex");
+                        float scalar = GetOptFiniteFloat(root, "volume") ?? 1f;
+                        actionRes = await Task.Run(() => _config.SetSessionChannelVolume(epId, pid, sInst, chIdx, scalar));
+                        break;
+                    }
                 case "setSessionChannelBalance":
                     {
                         string epId = GetStr(root, "endpointId");
@@ -593,6 +620,29 @@ public partial class MainWindow : Window
                                 UseShellExecute = true
                             });
                             actionRes = (true, "Opened settings folder.");
+                        }
+                        catch (Exception ex) { actionRes = (false, ex.Message); }
+                        break;
+                    }
+                case "openFileLocation":
+                    {
+                        try
+                        {
+                            string path = GetStr(root, "path");
+                            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                            {
+                                actionRes = (false, "Executable path not found on disk.");
+                            }
+                            else
+                            {
+                                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                                {
+                                    FileName = "explorer.exe",
+                                    Arguments = $"/select,\"{path}\"",
+                                    UseShellExecute = true
+                                });
+                                actionRes = (true, "Opened file location.");
+                            }
                         }
                         catch (Exception ex) { actionRes = (false, ex.Message); }
                         break;
@@ -799,8 +849,8 @@ public partial class MainWindow : Window
                     WebView.CoreWebView2.PostWebMessageAsJson(resJson);
                 if (cmd != "restartAsAdmin" && (actionRes.Value.ok || cmd is "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor"))
                 {
-                    bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor" or "setStartupEnabled" or "restartAudioService" or "browseVstFolder";
-                    bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics";
+                    bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "setDefaultEndpoint" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor" or "setStartupEnabled" or "restartAudioService" or "browseVstFolder";
+                    bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }
             }

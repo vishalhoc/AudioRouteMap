@@ -205,6 +205,72 @@ internal sealed class AudioServiceCollector
 internal static class ProcessInspector
 {
     private static readonly ConcurrentDictionary<string, string> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, string> _friendlyNameCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static string TryGetMainWindowTitle(int pid)
+    {
+        if (pid <= 4) return "";
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            string title = (p.MainWindowTitle ?? "").Trim();
+            if (title.Length > 96) title = title[..93].TrimEnd() + "…";
+            return title;
+        }
+        catch { return ""; }
+    }
+
+    public static string TryGetFriendlyAppName(string exePath, string fallbackName)
+    {
+        // Clean known verbose Windows FileDescriptions first
+        static string ShortenVerbose(string name, string fb)
+        {
+            string lower = name.ToLowerInvariant();
+            string fbLower = fb.ToLowerInvariant();
+            if (fbLower.StartsWith("voicemeeter8", StringComparison.Ordinal)) return "Voicemeeter Potato";
+            if (fbLower.StartsWith("voicemeeterpro", StringComparison.Ordinal)) return "Voicemeeter Banana";
+            if (fbLower.StartsWith("voicemeeter", StringComparison.Ordinal) || lower.Contains("vb-audio virtual audio device mixing console")) return "Voicemeeter";
+            if (fbLower == "audiodg" || lower.Contains("windows audio device graph isolation")) return "Audio Engine (audiodg)";
+            if (lower.StartsWith("microsoft® windows®")) return name.Replace("Microsoft® Windows®", "Windows").Trim();
+            return name;
+        }
+
+        if (string.IsNullOrWhiteSpace(exePath)) return ShortenVerbose(fallbackName, fallbackName);
+        if (_friendlyNameCache.TryGetValue(exePath, out var cached))
+            return string.IsNullOrWhiteSpace(cached) ? ShortenVerbose(fallbackName, fallbackName) : ShortenVerbose(cached, fallbackName);
+
+        string friendly = "";
+        try
+        {
+            if (File.Exists(exePath))
+            {
+                var vi = FileVersionInfo.GetVersionInfo(exePath);
+                string desc = (vi.FileDescription ?? "").Trim();
+                string prod = (vi.ProductName ?? "").Trim();
+                string candidate = !string.IsNullOrWhiteSpace(desc) ? desc : prod;
+                if (!string.IsNullOrWhiteSpace(candidate))
+                {
+                    if (candidate.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        candidate = candidate[..^4].Trim();
+                    candidate = System.Text.RegularExpressions.Regex.Replace(
+                        candidate,
+                        @"\s+(Application|Executable|Binary)$",
+                        "",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
+                }
+                if (candidate.Length >= 2 &&
+                    !candidate.Equals("app", StringComparison.OrdinalIgnoreCase) &&
+                    !candidate.Equals("host", StringComparison.OrdinalIgnoreCase) &&
+                    !candidate.Equals("launcher", StringComparison.OrdinalIgnoreCase))
+                {
+                    friendly = ShortenVerbose(candidate, fallbackName);
+                }
+            }
+        }
+        catch { friendly = ""; }
+        _friendlyNameCache[exePath] = friendly;
+        return string.IsNullOrWhiteSpace(friendly) ? ShortenVerbose(fallbackName, fallbackName) : friendly;
+    }
 
     public static string TryGetAppIconDataUrl(string exePath)
     {

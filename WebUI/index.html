@@ -107,18 +107,18 @@
               <input type="checkbox" id="hideSysSoundsToggle" checked />
               <span>Hide System Sounds</span>
             </label>
-            <label class="toggle-chip dd-toggle" data-tip="Group multiple sessions of the same application (same PID) into ONE single node connecting to all its Output/Input endpoints.">
-              <input type="checkbox" id="groupByAppToggle" checked />
-              <span>Group per App</span>
-            </label>
             <label class="toggle-chip dd-toggle" data-tip="Group repeated devices/transports (Voicemeeter Virtual I/O, Cable, Bluetooth AVRCP/A2DP/HFP, KS pins) into clean minimalist cards.">
               <input type="checkbox" id="groupDevicesToggle" checked />
               <span>Group by Device</span>
             </label>
-            <label class="toggle-chip dd-toggle" data-tip="Group multiple applications sharing the same endpoint into one compact stacked card with per-app Mute &amp; live signal dots.">
-              <input type="checkbox" id="groupAppsToggle" />
-              <span>Group Apps per Device</span>
-            </label>
+            <div class="dd-group-mode" role="radiogroup" aria-label="App Grouping Mode" data-tip="Choose how Stage 0 Application sessions are grouped: per individual session, merged by App (PID), or stacked by Endpoint device.">
+              <div class="dd-group-lbl">App Grouping</div>
+              <div class="dd-seg" id="appGroupSeg">
+                <button type="button" class="dd-seg-btn" data-app-group="none">None</button>
+                <button type="button" class="dd-seg-btn active" data-app-group="app">By App</button>
+                <button type="button" class="dd-seg-btn" data-app-group="device">By Device</button>
+              </div>
+            </div>
             <div class="dd-sep"></div>
             <div class="dd-title-row">
               <span class="dd-title" id="pinnedNodesTitle">Pinned Nodes (0)</span>
@@ -257,6 +257,7 @@
             <button class="btn-sm" id="clearMultiBtn" data-tip="Clear multi-selection (Ctrl+Click any node to add/remove).">Clear</button>
           </div>
           <div class="wire-hint-bar" id="wireHintBar" style="display:none"></div>
+          <div class="signal-path-bar" id="signalPathBar" style="display:none"></div>
           <div class="lane-drop-line" id="laneDropLine" style="display:none"></div>
         </div>
         <div class="node-ctx-menu" id="nodeContextMenu" role="menu" style="display:none"></div>

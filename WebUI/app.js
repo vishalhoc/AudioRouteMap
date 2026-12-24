@@ -2,13 +2,13 @@
   'use strict';
 
   const LAYER_META = [
-    { layer: 0, title: '0 · Applications', tip: 'Running Windows processes with active or recent audio sessions (volume, mute, peak meter, loaded audio DLLs).' },
-    { layer: 1, title: '1 · Client APIs', tip: 'Audio APIs used by apps: WASAPI (modern), MME waveOut/waveIn (winmm.dll), DirectSound (dsound.dll), ASIO, and MIDI.' },
-    { layer: 2, title: '2 · WASAPI Engine', tip: 'Windows Audio Engine (audiodg.exe) endpoints: Mix Format, Hardware Device Format, Engine Period latency (ms/frames), and Master Volume.' },
-    { layer: 3, title: '3 · APO / DSP / Plugins', tip: 'Audio Processing Objects (SFX→MFX→EFX), live DSP Routers (Voicemeeter), and opt-in VST / DSP Plugin Playground nodes.' },
-    { layer: 4, title: '4 · KS Topology', tip: 'Kernel Streaming topology inside the driver: Streaming pins, DAC/ADC, Hardware Volume/Mute, Sum, Mux, and PeakMeter.' },
-    { layer: 5, title: '5 · Kernel Drivers', tip: 'PnP kernel-mode audio drivers (.sys binaries) handling DMA and hardware/virtual transport.' },
-    { layer: 6, title: '6 · Hardware / BT / Bus', tip: 'Physical destination or bus: 3.5mm jacks, HDMI/DP, Bluetooth A2DP/HFP MAC & profile, PCI/USB parent bus, or Virtual Bus.' }
+    { layer: 0, title: '0 · Applications', sub: 'Apps & Sessions (Start / End)', tip: 'Running Windows processes with active or recent audio sessions (volume, mute, peak meter, loaded audio DLLs).' },
+    { layer: 1, title: '1 · Client APIs', sub: 'WASAPI · MME · DSound · ASIO', tip: 'Audio APIs used by apps: WASAPI (modern), MME waveOut/waveIn (winmm.dll), DirectSound (dsound.dll), ASIO, and MIDI.' },
+    { layer: 2, title: '2 · WASAPI Engine', sub: 'audiodg.exe Mixer · Vol · SRC', tip: 'Windows Audio Engine (audiodg.exe) endpoints: Mix Format, Hardware Device Format, Engine Period latency (ms/frames), and Master Volume. Bypassed in Exclusive/ASIO mode.' },
+    { layer: 3, title: '3 · APO / DSP / Plugins', sub: 'Effects · Voicemeeter · VST', tip: 'Audio Processing Objects (SFX→MFX→EFX), live DSP Routers (Voicemeeter), and opt-in VST2/VST3 / DSP Plugin Playground nodes.' },
+    { layer: 4, title: '4 · KS Topology', sub: 'DAC/ADC · Pins · HW Vol/Mute', tip: 'Kernel Streaming topology inside the driver: Streaming pins, DAC/ADC, Hardware Volume/Mute, AGC, Loudness, Sum, Mux, and PeakMeter.' },
+    { layer: 5, title: '5 · Kernel Drivers', sub: 'Windows .sys · DMA · Power', tip: 'PnP kernel-mode audio drivers (.sys binaries) handling DMA ring buffers, power idle sleep, and hardware/virtual transport.' },
+    { layer: 6, title: '6 · Hardware / BT / Bus', sub: 'Jacks · Bluetooth · USB · Bus', tip: 'Physical destination or bus: 3.5mm jacks, HDMI/DP, Bluetooth A2DP/HFP MAC & profile, PCI/USB parent bus, or Virtual Bus.' }
   ];
 
   const state = {
@@ -53,7 +53,11 @@
     lastInspKey: '',
     selectedRowKey: '',
     epSort: { col: 'name', dir: 1 },
-    lastTabSig: {}
+    lastTabSig: {},
+    appFilter: 'all', // all | live | muted | out | in
+    peakHolds: new Map(),
+    soloSessionBackup: null,
+    duckOptOutPids: new Set()
   };
 
   // DOM refs
@@ -94,9 +98,20 @@
   const showRouterBridgesToggle = document.getElementById('showRouterBridgesToggle');
   const hideSelfToggle = document.getElementById('hideSelfToggle');
   const hideSysSoundsToggle = document.getElementById('hideSysSoundsToggle');
-  const groupByAppToggle = document.getElementById('groupByAppToggle');
   const groupDevicesToggle = document.getElementById('groupDevicesToggle');
-  const groupAppsToggle = document.getElementById('groupAppsToggle');
+  const appGroupSeg = document.getElementById('appGroupSeg');
+  function getAppGroupMode() {
+    if (state.groupApps) return 'device';
+    if (state.groupByApp) return 'app';
+    return 'none';
+  }
+  function syncAppGroupSeg() {
+    if (!appGroupSeg) return;
+    const mode = getAppGroupMode();
+    appGroupSeg.querySelectorAll('[data-app-group]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.appGroup === mode);
+    });
+  }
   const mapViewport = document.getElementById('mapViewport');
   const mapWorld = document.getElementById('mapWorld');
   const laneHeaders = document.getElementById('laneHeaders');
@@ -507,9 +522,8 @@
     if (showRouterBridgesToggle) showRouterBridgesToggle.checked = state.showRouterBridges;
     if (hideSelfToggle) hideSelfToggle.checked = state.hideSelf;
     if (hideSysSoundsToggle) hideSysSoundsToggle.checked = state.hideSystemSounds;
-    if (groupByAppToggle) groupByAppToggle.checked = state.groupByApp;
     if (groupDevicesToggle) groupDevicesToggle.checked = state.groupDevices;
-    if (groupAppsToggle) groupAppsToggle.checked = state.groupApps;
+    syncAppGroupSeg();
     if (cfg.pollIntervalMs && intervalSelect) {
       intervalSelect.value = String(cfg.pollIntervalMs);
       postCmd('setAutoRefresh', { enabled: !state.paused, intervalMs: Number(cfg.pollIntervalMs) });
@@ -600,9 +614,8 @@
     if (showRouterBridgesToggle) showRouterBridgesToggle.checked = false;
     if (hideSelfToggle) hideSelfToggle.checked = true;
     if (hideSysSoundsToggle) hideSysSoundsToggle.checked = true;
-    if (groupByAppToggle) groupByAppToggle.checked = true;
     if (groupDevicesToggle) groupDevicesToggle.checked = true;
-    if (groupAppsToggle) groupAppsToggle.checked = false;
+    syncAppGroupSeg();
     syncLoadedApiChipState();
     document.querySelectorAll('#flowFilters .pill').forEach(p => p.classList.toggle('active', p.dataset.flow === 'all'));
     syncToolbarMenuMeta();
@@ -629,18 +642,19 @@
     persistSettings();
     renderActiveView();
   });
-  groupByAppToggle?.addEventListener('change', () => {
-    state.groupByApp = groupByAppToggle.checked;
+  appGroupSeg?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-app-group]');
+    if (!btn) return;
+    const mode = btn.dataset.appGroup;
+    state.groupByApp = mode === 'app';
+    state.groupApps = mode === 'device';
+    syncAppGroupSeg();
+    syncToolbarMenuMeta();
     persistSettings();
     renderActiveView();
   });
   groupDevicesToggle?.addEventListener('change', () => {
     state.groupDevices = groupDevicesToggle.checked;
-    persistSettings();
-    renderActiveView();
-  });
-  groupAppsToggle?.addEventListener('change', () => {
-    state.groupApps = groupAppsToggle.checked;
     persistSettings();
     renderActiveView();
   });
@@ -944,6 +958,33 @@
     wheelRaf = requestAnimationFrame(stepWheelAnim);
   }
   mapViewport.addEventListener('wheel', (e) => {
+    // Allow mouse-wheel volume adjustment directly over an App card's meter/vol row (or Alt+wheel anywhere on an App card)
+    const appCard = e.target.closest?.('.node-card');
+    if (appCard && !e.ctrlKey && (e.altKey || e.target.closest?.('.app-meter-row'))) {
+      const node = state._mapNodesById?.get(appCard.dataset.id);
+      if (node?.category === 'App') {
+        const sess = state.snapshot?.sessions?.find(x => x.key === node.refId);
+        if (sess) {
+          e.preventDefault();
+          e.stopPropagation();
+          const step = e.deltaY < 0 ? 0.05 : -0.05;
+          const nextVol = Math.max(0, Math.min(1, Math.round((sess.volumeScalar + step) * 20) / 20));
+          sess.volumeScalar = nextVol;
+          const volPct = Math.round(nextVol * 100);
+          const lbl = appCard.querySelector('.app-vol-pct');
+          if (lbl && !sess.isMuted) lbl.textContent = `${volPct}%`;
+          const sl = appCard.querySelector(`[data-q-sess-vol="${CSS.escape(sess.key)}"]`);
+          if (sl) sl.value = String(volPct);
+          const qv = appCard.querySelector(`[data-q-val-for="sess:${CSS.escape(sess.key)}"]`);
+          if (qv) qv.textContent = `${volPct}%`;
+          clearTimeout(state._wheelVolTimer);
+          state._wheelVolTimer = setTimeout(() => {
+            postCmd('setSessionAudio', { endpointId: sess.endpointId, pid: sess.processId, sessionInstanceId: sess.sessionInstanceIdentifier, volume: nextVol });
+          }, 90);
+          return;
+        }
+      }
+    }
     e.preventDefault();
     if (camAnimRaf !== null) {
       cancelAnimationFrame(camAnimRaf);
@@ -991,7 +1032,7 @@
   let panStartY = 0;
   mapViewport.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest('.node-card, .wire-hit, .multi-select-bar, .empty-map-overlay')) return;
+    if (e.target.closest('.node-card, .wire-hit, .multi-select-bar, .empty-map-overlay, .signal-path-bar, .wire-hint-bar')) return;
     cancelCameraAnim();
     isPanning = true;
     panMoved = false;
@@ -1192,15 +1233,82 @@
     });
   }
 
+  function getLiveThreshold() {
+    return state.snapshot?.liveSignalThreshold || 0.001; // -60 dBFS unified floor
+  }
+
   function peakToMeterPct(peak) {
-    if (!peak || peak <= 1e-4) return 0;
+    if (!peak || peak <= getLiveThreshold()) return 0;
     const db = 20 * Math.log10(peak);
     return Math.min(100, Math.max(0, Math.round(((db + 60) / 60) * 100)));
   }
 
   function formatDbfs(peak) {
-    if (!peak || peak <= 1e-5) return '-∞ dBFS';
+    if (!peak || peak <= getLiveThreshold()) return '-∞ dBFS';
     return `${(20 * Math.log10(peak)).toFixed(1)} dBFS`;
+  }
+
+  function formatDbShort(peak) {
+    if (!peak || peak <= getLiveThreshold()) return '';
+    return `${(20 * Math.log10(peak)).toFixed(1)}dB`;
+  }
+
+  function scalarToDbLabel(scalar) {
+    if (!scalar || scalar <= 0.0001) return '-∞ dB';
+    return `${(20 * Math.log10(scalar)).toFixed(1)} dB`;
+  }
+
+  function updatePeakHold(id, peak) {
+    const now = performance.now();
+    const prev = state.peakHolds.get(id);
+    if (peak >= (prev?.peak || 0) || !prev || (now - prev.ts) > 1500) {
+      if (peak > getLiveThreshold()) {
+        state.peakHolds.set(id, { peak, ts: now });
+        return peak;
+      }
+      if (prev && (now - prev.ts) > 1500) state.peakHolds.delete(id);
+      return 0;
+    }
+    return prev.peak;
+  }
+
+  function getSessionBalanceFromChannels(chVols) {
+    if (!Array.isArray(chVols) || chVols.length < 2) return 0;
+    const l = Math.max(0, Math.min(1, Number(chVols[0] ?? 1)));
+    const r = Math.max(0, Math.min(1, Number(chVols[1] ?? 1)));
+    if (l === 0 && r === 0) return 0;
+    if (l >= r) return l > 0 ? Math.round((1 - (r / l)) * -100) : 0;
+    return r > 0 ? Math.round((1 - (l / r)) * 100) : 0;
+  }
+
+  function toggleSoloSession(sess) {
+    if (!sess || !state.snapshot?.sessions) return;
+    if (state.soloSessionBackup && state.soloSessionBackup.soloKey === sess.key) {
+      // Restore all previously-muted states
+      for (const [k, wasMuted] of state.soloSessionBackup.prevMuted.entries()) {
+        const sObj = state.snapshot.sessions.find(x => x.key === k);
+        if (!sObj) continue;
+        sObj.isMuted = wasMuted;
+        postCmd('setSessionAudio', { endpointId: sObj.endpointId, pid: sObj.processId, sessionInstanceId: sObj.sessionInstanceIdentifier, mute: wasMuted });
+      }
+      state.soloSessionBackup = null;
+      showToast('Solo off — restored session mute states.');
+      renderRoutingMap();
+      return;
+    }
+    const prevMuted = new Map();
+    const targets = state.snapshot.sessions.filter(x => x.dataFlow === sess.dataFlow && x.state === 'Active' && x.processId !== 0);
+    for (const t of targets) {
+      prevMuted.set(t.key, !!t.isMuted);
+      const shouldMute = t.key !== sess.key;
+      if (!!t.isMuted !== shouldMute) {
+        t.isMuted = shouldMute;
+        postCmd('setSessionAudio', { endpointId: t.endpointId, pid: t.processId, sessionInstanceId: t.sessionInstanceIdentifier, mute: shouldMute });
+      }
+    }
+    state.soloSessionBackup = { soloKey: sess.key, prevMuted };
+    showToast(`Solo ON: ${sess.friendlyAppName || sess.processName}`);
+    renderRoutingMap();
   }
 
   function locateOnMap(nodeId) {
@@ -1247,10 +1355,16 @@
         for (const [cid, cn] of state._mapNodesById.entries()) {
           const hitDg = (cn._groupedItems || []).find(it => it.id === nodeId);
           const hitAg = (cn._groupedApps || []).find(({ node: an }) => an.id === nodeId);
+          const hitMem = Array.isArray(cn._memberIds) && cn._memberIds.includes(nodeId);
           if (hitDg || hitAg) {
             focusId = cid;
             state.selectedNodeId = null;
             state.selectedGroupItemId = nodeId;
+            renderRoutingMap();
+            break;
+          } else if (hitMem) {
+            focusId = cid;
+            state.selectedNodeId = cid;
             renderRoutingMap();
             break;
           }
@@ -1328,6 +1442,13 @@
         else if (state.flowFilter === 'Render' && n.flow === 'Capture') passes = false;
         else if (state.flowFilter === 'Capture' && n.flow === 'Render') passes = false;
         else if (state.flowFilter === 'activeSignal' && !n.isActiveSignal && n.category !== 'Plugin') passes = false;
+        // Stage 0 quick filter pills (All / Live / Muted / Out / In)
+        if (passes && n.category === 'App' && state.appFilter !== 'all') {
+          if (state.appFilter === 'live' && !n.hasLiveAudio) passes = false;
+          else if (state.appFilter === 'muted' && n.metrics?.Muted !== 'true') passes = false;
+          else if (state.appFilter === 'out' && n.flow !== 'Render') passes = false;
+          else if (state.appFilter === 'in' && n.flow !== 'Capture') passes = false;
+        }
       }
       if (passes) {
         allowed.add(n.id);
@@ -1424,8 +1545,9 @@
       return true;
     });
 
-    // Merge multiple sessions of the SAME application (by PID or System Sounds) into ONE clean App card
-    if (state.groupByApp || state.groupApps) {
+    // Merge multiple sessions of the SAME application (by PID or System Sounds) into ONE clean App card.
+    // Only run when groupApps (Group by Device) is OFF so multi-endpoint PIDs aren't silently dropped from other endpoints!
+    if (state.groupByApp && !state.groupApps) {
       const pidGroups = new Map();
       const nodeToPidKey = new Map();
       const keptNodes = [];
@@ -1448,22 +1570,41 @@
         const primary = sorted[0];
         const anyLive = list.some(x => x.hasLiveAudio);
         const anyActive = list.some(x => x.isActiveSignal);
+        const allMuted = list.every(x => x.metrics?.Muted === 'true');
+        const mutedCnt = list.filter(x => x.metrics?.Muted === 'true').length;
         const maxPeak = Math.max(0, ...list.map(x => x.peakLevel || 0));
         const flows = new Set(list.map(x => x.flow));
         const mergedFlow = flows.size > 1 ? 'Bidirectional' : primary.flow;
-        const allApis = [...new Set(list.flatMap(x => (x.metrics?.APIs || '').split(',').map(a => a.trim()).filter(Boolean)))].sort().join(', ');
+        const mergedIssues = [...new Set(list.flatMap(x => x.healthIssues || []))];
+        const mergedHealth = list.some(x => x.healthLevel === 'error') ? 'error'
+          : (list.some(x => x.healthLevel === 'warn') ? 'warn' : '');
+        const legacyAll = [...new Set(list.flatMap(x => (x.metrics?.LoadedDLLs || '').split(',').map(a => a.trim()).filter(Boolean)))].sort().join(', ');
+        const memberSessions = list.map(x => state.snapshot?.sessions?.find(s => s.key === x.refId)).filter(Boolean);
+        const volNote = allMuted ? 'All Muted' : (mutedCnt > 0 ? `${mutedCnt} muted` : `${list.length} endpoints`);
+        const isSelfGrp = list.every(x => x.metrics?.IsSelf === 'true');
+        const mergedBadge = isSelfGrp ? 'SELF'
+          : (allMuted ? 'MUTED'
+          : (anyLive ? 'LIVE'
+          : (anyActive ? 'OPEN' : `${list.length} EP`)));
         keptNodes.push({
           ...primary,
           id: pKey,
           flow: mergedFlow,
-          badge: anyLive ? 'AUDIO' : (anyActive ? 'ACTIVE' : `${list.length} EP`),
+          badge: mergedBadge,
           isActiveSignal: anyActive,
           hasLiveAudio: anyLive,
           peakLevel: maxPeak,
-          subtitle: `PID ${primary.metrics?.PID || '0'} · ${list.length} endpoints · ${primary.metrics?.Volume || ''}`,
+          healthLevel: mergedHealth,
+          healthIssues: mergedIssues,
+          _memberIds: list.map(x => x.id),
+          _memberSessions: memberSessions,
+          _memberNodes: sorted,
+          subtitle: `PID ${primary.metrics?.PID || '0'} · ${volNote} · WASAPI`,
           metrics: {
             ...primary.metrics,
-            APIs: allApis || primary.metrics?.APIs || 'WASAPI',
+            APIs: 'WASAPI',
+            LoadedDLLs: legacyAll,
+            Muted: allMuted ? 'true' : 'false',
             Sessions: String(list.length)
           }
         });
@@ -1528,25 +1669,31 @@
         const anyLive = grp.apps.some(a => a.node.hasLiveAudio);
         const anyActive = grp.apps.some(a => a.node.isActiveSignal);
         const maxPeak = Math.max(0, ...grp.apps.map(a => a.node.peakLevel || 0));
-        const allApis = [...new Set(grp.apps.flatMap(a => a.sess.detectedAudioApis || []))].sort().join(', ');
+        const grpIssues = [...new Set(grp.apps.flatMap(a => a.node.healthIssues || []))];
+        const grpHealth = grp.apps.some(a => a.node.healthLevel === 'error') ? 'error'
+          : (grp.apps.some(a => a.node.healthLevel === 'warn') ? 'warn' : '');
+        const epShort = grp.epName.replace(/\s*\([^)]+\)\s*$/, '').trim();
         keptNodes.push({
           id: grp.id,
           layer: 0,
           layerName: 'Applications',
           category: 'AppGroup',
           flow: grp.flow,
-          title: `${grp.apps.length} Apps → ${grp.epName}`,
-          subtitle: allApis || `${grp.apps.length} sessions`,
-          badge: anyLive ? 'AUDIO' : `${grp.apps.length} APPS`,
+          title: `${grp.apps.length} Apps ${grp.flow === 'Capture' ? '←' : '→'} ${epShort}`,
+          subtitle: `${grp.epName} · WASAPI`,
+          badge: anyLive ? 'LIVE' : `${grp.apps.length} APPS`,
           State: anyActive ? 'Active' : 'Inactive',
           state: anyActive ? 'Active' : 'Inactive',
           isActiveSignal: anyActive,
           hasLiveAudio: anyLive,
           peakLevel: maxPeak,
+          healthLevel: grpHealth,
+          healthIssues: grpIssues,
           refType: 'Endpoint',
           refId: grp.epId,
           _groupedApps: grp.apps,
-          metrics: { Apps: String(grp.apps.length), Endpoint: grp.epName, APIs: allApis }
+          _memberIds: grp.apps.map(a => a.node.id),
+          metrics: { Apps: String(grp.apps.length), Endpoint: grp.epName, APIs: 'WASAPI' }
         });
       }
 
@@ -1864,6 +2011,7 @@
   // Exact multi-API VST / DSP wiring compatibility check (WASAPI, MME, DirectSound, KS, native IASIO Insert & Virtual, and serial plugin chaining)
   function isWireTargetCompatible(fromId, fromDir, candId, candNode) {
     if (!fromId || !candId || fromId === candId || !candNode) return false;
+    const fromIsApp = fromId.startsWith('app:') || fromId.startsWith('apppid:');
     const fromIsPlugin = fromId.startsWith('plugin:');
     const candIsPlugin = candNode.category === 'Plugin' || candId.startsWith('plugin:');
     const mappedEp = candNode.metrics?.MappedEndpointId || '';
@@ -1874,6 +2022,14 @@
       isEpWorking(candId.startsWith('ep:') ? candId.slice(3) : candNode.refId);
     const isRenderEp = (candNode.category === 'EndpointRender' || candId.startsWith('ep:{0.0.0')) &&
       isEpWorking(candId.startsWith('ep:') ? candId.slice(3) : candNode.refId);
+    const isCaptureEp = (candNode.category === 'EndpointCapture' || candId.startsWith('ep:{0.0.1')) &&
+      isEpWorking(candId.startsWith('ep:') ? candId.slice(3) : candNode.refId);
+    if (fromIsApp) {
+      const fromAppNode = state._mapNodesById?.get(fromId) || state.snapshot?.graph?.nodes?.find(n => n.id === fromId);
+      if (!fromAppNode || fromAppNode.metrics?.PID === '0') return false;
+      if (fromAppNode.flow === 'Capture') return isCaptureEp;
+      return isRenderEp;
+    }
     const ksEpId = candId.startsWith('ks:') ? candId.slice(3) : '';
     const isKsRender = candNode.category === 'KSTopology' && candId.startsWith('ks:{0.0.0') && isEpWorking(ksEpId);
     const isKsAny = candNode.category === 'KSTopology' && candId.startsWith('ks:') && isEpWorking(ksEpId);
@@ -1951,7 +2107,10 @@
     const selNodeObj = state.selectedNodeId ? nodes.find(x => x.id === state.selectedNodeId) : null;
     const activeSelEl = document.activeElement;
     const selectFocusedInMap = activeSelEl && activeSelEl.tagName === 'SELECT' && nodesLayer.contains(activeSelEl);
-    const selDigest = selNodeObj ? `${selNodeObj.metrics?.Muted}|${selNodeObj.metrics?.AllowExclusive}|${selNodeObj.metrics?.ExclusiveInUse}|${selNodeObj.metrics?.SysFx}|${selNodeObj.metrics?.IsDefaultDevice}|${selNodeObj.metrics?.IsDefaultComms}|${selNodeObj.healthLevel || ''}` : '';
+    const epLiveSig = (ep) => ep ? `${ep.id}:${ep.disableSysFx ? 1 : 0}${ep.allowExclusiveMode ? 1 : 0}${ep.exclusiveModePriority ? 1 : 0}${ep.isExclusiveInUse ? 1 : 0}${ep.isDefaultConsole ? 1 : 0}${ep.isDefaultMultimedia ? 1 : 0}${ep.isDefaultCommunications ? 1 : 0}${ep.listenEnabled ? 1 : 0}:${ep.listenTargetEndpointId || ''}:${ep.listenOnBattery ? 1 : 0}${ep.micAgcEnabled === true ? 1 : (ep.micAgcEnabled === false ? 0 : 'x')}${ep.micLoudnessEnabled === true ? 1 : (ep.micLoudnessEnabled === false ? 0 : 'x')}${ep.volume?.isMuted ? 1 : 0}:${Math.round((ep.volume?.masterScalar ?? 0) * 100)}` : '';
+    const epDigestAll = (state.snapshot?.endpoints || []).map(epLiveSig).join(';');
+    const sessDigestAll = (state.snapshot?.sessions || []).map(ss => `${ss.key}:${ss.state}:${ss.isMuted ? 1 : 0}:${Math.round((ss.volumeScalar ?? 0) * 100)}:${ss.persistedOutputEndpointId || ''}:${ss.persistedInputEndpointId || ''}:${ss.routePendingRestart ? 1 : 0}`).join(';');
+    const selDigest = selNodeObj ? `${selNodeObj.metrics?.Muted}|${selNodeObj.metrics?.AllowExclusive}|${selNodeObj.metrics?.ExclusiveInUse}|${selNodeObj.metrics?.SysFx}|${selNodeObj.metrics?.IsDefaultDevice}|${selNodeObj.metrics?.IsDefaultComms}|${selNodeObj.healthLevel || ''}|${epDigestAll}|${selNodeObj.category === 'App' || selNodeObj.category === 'AppGroup' ? sessDigestAll : ''}` : epDigestAll;
     const multiSig = [...state.selectedMultiIds].sort().join(',');
     const pinSig = [...state.pinnedNodeIds].sort().join(',');
     const hidSig = [...state.hiddenNodeIds].sort().join(',');
@@ -1964,7 +2123,7 @@
       const rt = rtStates[p.id] || {};
       return `${p.id}:${p.inputChannels || 2}x${p.outputChannels || 2}:${rt.numInputs || 0}x${rt.numOutputs || 0}:${(p.inputChannelMap || []).join('.')}:${(p.outputChannelMap || []).join('.')}:${p.inputChannelOffset || 0}-${p.outputChannelOffset || 0}:${p.swapInputLR ? 1 : 0}${p.swapOutputLR ? 1 : 0}${p.monoSumInput ? 1 : 0}${p.invertPhaseL ? 1 : 0}${p.invertPhaseR ? 1 : 0}${p.dcBlockEnabled ? 1 : 0}${p.softClipEnabled !== false ? 1 : 0}:${p.inputSourceId || ''}>${p.outputTargetId || ''}`;
     }).join(';');
-    const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${pinSig}|${hidSig}|${expAsioSig}|${vmInsSig}|${ordSig}|${wfSig}|${plugSig}|${state.openDefMenuEpId || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}:${n._asioChannels?.length || 0}:${n._revealedForWire ? 1 : 0}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
+    const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${pinSig}|${hidSig}|${expAsioSig}|${vmInsSig}|${ordSig}|${wfSig}|${plugSig}|${state.openDefMenuEpId || ''}|${state.appFilter}|${state.soloSessionBackup?.soloKey || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}:${n._asioChannels?.length || 0}:${n._revealedForWire ? 1 : 0}:${n.metrics?.PeakR !== undefined ? 2 : 1}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
     // Cap nodeLabelsCache so long sessions stay lean
     const labelKeys = Object.keys(state.nodeLabelsCache);
     if (labelKeys.length > 250) {
@@ -2002,11 +2161,81 @@
         if (badgeEl) {
           if (badgeEl.textContent !== n.badge) badgeEl.textContent = n.badge;
           badgeEl.classList.toggle('live', !!n.hasLiveAudio);
-          badgeEl.classList.toggle('stream', !n.hasLiveAudio && !!n.isActiveSignal);
-          badgeEl.classList.toggle('warn', !n.hasLiveAudio && n.badge === 'BYPASSED');
+          badgeEl.classList.toggle('stream', !n.hasLiveAudio && !!n.isActiveSignal && n.badge !== 'MUTED');
+          badgeEl.classList.toggle('warn', !n.hasLiveAudio && (n.badge === 'BYPASSED' || n.badge === 'MUTED'));
+          badgeEl.classList.toggle('muted-b', n.badge === 'MUTED');
         }
-        const fillEl = el.querySelector('.meter-fill');
-        if (fillEl) fillEl.style.width = `${peakToMeterPct(n.peakLevel)}%`;
+        // Keep subtitle, title, inline mute, and vol% live on incremental polls (fixes frozen -6.8 dBFS / stale vol!)
+        const subEl = el.querySelector('.node-sub');
+        if (subEl && n.subtitle && subEl.textContent !== n.subtitle) {
+          subEl.textContent = n.subtitle;
+          subEl.title = n.subtitle;
+        }
+        const titleEl = el.querySelector('.node-title');
+        if (titleEl && n.category === 'App' && titleEl.dataset.rawTitle !== n.title) {
+          titleEl.textContent = n.title;
+          titleEl.title = n.title;
+          titleEl.dataset.rawTitle = n.title;
+        }
+        if (n.category === 'App') {
+          const isMutedApp = n.metrics?.Muted === 'true';
+          const qMuteBtn = el.querySelector('.app-inline-mute');
+          if (qMuteBtn) {
+            qMuteBtn.classList.toggle('muted', isMutedApp);
+            qMuteBtn.dataset.cur = isMutedApp ? '1' : '0';
+            qMuteBtn.title = isMutedApp ? 'Unmute app' : 'Mute app';
+          }
+          const volLbl = el.querySelector('.app-vol-pct');
+          if (volLbl) {
+            const nextVol = isMutedApp ? 'MUTE' : `${n.metrics?.VolPct ?? 100}%`;
+            if (volLbl.textContent !== nextVol) volLbl.textContent = nextVol;
+            volLbl.classList.toggle('muted', isMutedApp);
+          }
+          const holdP = updatePeakHold(n.id, n.peakLevel || 0);
+          const holdPct = peakToMeterPct(holdP);
+          const fL = el.querySelector('.meter-fill.ch-l');
+          const fR = el.querySelector('.meter-fill.ch-r');
+          if (fL && fR) {
+            const pkL = Number(n.metrics?.PeakL ?? n.peakLevel ?? 0);
+            const pkR = Number(n.metrics?.PeakR ?? n.peakLevel ?? 0);
+            const pL = isMutedApp ? 0 : peakToMeterPct(pkL);
+            const pR = isMutedApp ? 0 : peakToMeterPct(pkR);
+            const holdPL = peakToMeterPct(updatePeakHold(`${n.id}:L`, isMutedApp ? 0 : pkL));
+            const holdPR = peakToMeterPct(updatePeakHold(`${n.id}:R`, isMutedApp ? 0 : pkR));
+            fL.style.clipPath = `inset(0 ${100 - pL}% 0 0)`;
+            fR.style.clipPath = `inset(0 ${100 - pR}% 0 0)`;
+            const phL = el.querySelector('.meter-peak-hold.ch-l');
+            const phR = el.querySelector('.meter-peak-hold.ch-r');
+            if (phL) { phL.style.left = `${holdPL}%`; phL.style.opacity = holdPL > 0 ? '1' : '0'; }
+            if (phR) { phR.style.left = `${holdPR}%`; phR.style.opacity = holdPR > 0 ? '1' : '0'; }
+          } else {
+            el.querySelectorAll('.meter-peak-hold').forEach(ph => {
+              ph.style.left = `${holdPct}%`;
+              ph.style.opacity = holdPct > 0 ? '1' : '0';
+            });
+          }
+        }
+        const monoFill = el.querySelector('.meter-fill:not(.ch-l):not(.ch-r)');
+        if (monoFill) {
+          const pctM = peakToMeterPct(n.peakLevel);
+          monoFill.style.clipPath = `inset(0 ${100 - pctM}% 0 0)`;
+        }
+        // Live 0 dBFS clip latch & numeric dBFS update
+        if (n.peakLevel >= 0.985) {
+          if (!state.clipLatches) state.clipLatches = new Map();
+          const prevC = state.clipLatches.get(n.id) || 0;
+          if (n.peakLevel > prevC) state.clipLatches.set(n.id, n.peakLevel);
+        }
+        const dbEl = el.querySelector('.node-db-val');
+        if (dbEl) {
+          const isC = n.peakLevel >= 0.985 || (state.clipLatches?.has(n.id));
+          const isH = !isC && n.peakLevel >= 0.89;
+          dbEl.textContent = formatDbShort(n.peakLevel);
+          dbEl.classList.toggle('clip', isC);
+          dbEl.classList.toggle('hot', isH);
+        }
+        const mBarEl = el.querySelector('.meter-bar');
+        if (mBarEl) mBarEl.classList.toggle('has-clip', n.peakLevel >= 0.985 || !!state.clipLatches?.has(n.id));
         if (n.category === 'AppGroup' && n._groupedApps) {
           for (const { node: an, sess } of n._groupedApps) {
             const row = el.querySelector(`.app-stack-row[data-stack-sess="${CSS.escape(sess.key)}"]`);
@@ -2016,6 +2245,8 @@
               dot.classList.toggle('live', !!an.hasLiveAudio);
               dot.classList.toggle('stream', !an.hasLiveAudio && !!an.isActiveSignal);
             }
+            const vp = row.querySelector('.app-stack-vol');
+            if (vp) vp.textContent = sess.isMuted ? 'M' : `${Math.round(sess.volumeScalar * 100)}%`;
             const mb = row.querySelector('.app-stack-mute');
             if (mb) {
               mb.classList.toggle('muted', !!sess.isMuted);
@@ -2103,7 +2334,7 @@
     const colWidth = 396;
     const nodeWidth = 268;
     const startX = 20;
-    const startY = 114;
+    const startY = 134;
     let maxW = 7 * colWidth + 60;
     let maxH = 600;
 
@@ -2115,24 +2346,45 @@
         if (prevFlow === 'Render' && n.flow === 'Capture') y += 22;
         prevFlow = n.flow;
         const hasMeter = n.category === 'App' || n.category.startsWith('Endpoint') || n.category === 'RouterBus' || n.category === 'Plugin';
-        const hasApisLine = n.category === 'App' && n.metrics?.APIs;
+        const isStereoApp = n.category === 'App' && n.metrics?.PeakR !== undefined;
+        const hasWinTitle = n.category === 'App' && !!n.metrics?.WindowTitle;
         let h;
-        if (n.category === 'AppGroup') h = 44 + (n._groupedApps?.length || 2) * 24;
+        if (n.category === 'AppGroup') h = 46 + (n._groupedApps?.length || 2) * 26;
         else if (n.category === 'DeviceGroup') h = 46 + (n._groupedItems?.length || 2) * 23;
-        else h = hasApisLine ? 82 : (hasMeter ? 68 : 58);
+        else if (isStereoApp) h = hasWinTitle ? 98 : 84;
+        else if (n.category === 'App') h = hasWinTitle ? 90 : 76;
+        else h = hasMeter ? 68 : 58;
         state.nodePositions.set(n.id, { x, y, w: nodeWidth, h });
         y += h + 18;
       }
       if (y + 40 > maxH) maxH = y + 40;
     }
 
-    // Render lane headers (razor-aligned uniform height)
-    laneHeaders.innerHTML = LAYER_META.map(m => {
+    // Render lane headers with role subtitles, Stage 0 quick filter pills & directional arrows
+    const appFilterPills = [
+      { id: 'all', lbl: 'All' },
+      { id: 'live', lbl: 'Live' },
+      { id: 'muted', lbl: 'Muted' },
+      { id: 'out', lbl: 'Out' },
+      { id: 'in', lbl: 'In' }
+    ];
+    const soloBannerHtml = state.soloSessionBackup
+      ? `<button type="button" class="lane-solo-pill" data-clear-solo="1" data-tip="Click to turn Solo OFF and restore previous mute states">SOLO ×</button>`
+      : '';
+    laneHeaders.innerHTML = LAYER_META.map((m, idx) => {
       const x = startX + m.layer * colWidth;
-      return `<div class="lane-header" style="left:${x}px" data-tip="${esc(m.tip)}">
-        <span class="lh-title">${esc(m.title)}</span>
-        <span class="count">${layers[m.layer].length}</span>
-      </div>`;
+      const arrowX = x + nodeWidth + Math.round((colWidth - nodeWidth - 28) / 2);
+      const arrowHtml = idx < LAYER_META.length - 1
+        ? `<div class="lane-flow-arrow" style="left:${arrowX}px" title="Playback (Render) flows left → right · Capture (Mic) flows right → left">⇄</div>`
+        : '';
+      const filterBar = m.layer === 0
+        ? `<div class="lane-app-filters">${appFilterPills.map(fp => `<button type="button" class="lane-fp ${state.appFilter === fp.id ? 'active' : ''}" data-app-filter="${fp.id}">${fp.lbl}</button>`).join('')}${soloBannerHtml}</div>`
+        : '';
+      return `<div class="lane-header ${m.layer === 0 ? 'lane-header-apps' : ''}" style="left:${x}px" data-tip="${esc(m.tip)}">
+        <div class="lane-header-top"><span class="lh-title">${esc(m.title)}</span><span class="count">${layers[m.layer].length}</span></div>
+        <div class="lane-header-sub">${esc(m.sub)}</div>
+        ${filterBar}
+      </div>${arrowHtml}`;
     }).join('');
 
     // Crisp icon-only SVG glyphs for Spatial Audio, Exclusive Mode, SysFx/APO, and Mute
@@ -2263,59 +2515,103 @@
               </div>` : ''}
           ` : ''}
           ${ep.state === 'Disabled' ? `<button type="button" class="mini-btn active" data-q-ep-enable="${esc(ep.id)}">Enable</button>` : ''}
-          ${canEdit ? `<div class="node-fx-bar">
+          ${canEdit ? (() => {
+            const isRawOn = fxBypassed && exclOn && !!ep.exclusiveModePriority && (ep.dataFlow !== 'Capture' || (ep.micAgcEnabled !== true && ep.micLoudnessEnabled !== true));
+            return `<div class="node-fx-bar">
             <button type="button" class="fx-chip ${!fxBypassed ? 'on-amber' : ''}" data-q-sysfx="${esc(ep.id)}" data-cur="${fxBypassed ? 1 : 0}" data-tip="APO / SysFx: ${!fxBypassed ? 'ON' : 'OFF (Bypassed)'} — click to toggle">${SVG_FX_ON}APO</button>
             ${ep.dataFlow === 'Capture' || ep.hasVoiceClarityApo ? `<button type="button" class="fx-chip ${ep.hasVoiceClarityApo && !fxBypassed ? 'on-amber' : ''}" ${ep.hasVoiceClarityApo ? `data-q-sysfx="${esc(ep.id)}" data-cur="${fxBypassed ? 1 : 0}"` : 'disabled'} data-tip="${ep.hasVoiceClarityApo ? `Voice Clarity (VocaEffectPack): ${!fxBypassed ? 'ON' : 'OFF'} — toggled via Disable_SysFx` : 'Voice Clarity: Not registered on this device'}">${SVG_VC}VC</button>` : ''}
             ${ep.dataFlow === 'Capture' ? `<button type="button" class="fx-chip ${ep.micAgcEnabled === true ? 'on-amber' : ''}" ${ep.micAgcEnabled !== undefined && ep.micAgcEnabled !== null ? `data-q-mic-agc="${esc(ep.id)}" data-cur="${ep.micAgcEnabled ? 1 : 0}"` : 'disabled'} data-tip="${ep.micAgcEnabled !== undefined && ep.micAgcEnabled !== null ? `Hardware AGC: ${ep.micAgcEnabled ? 'ON' : 'OFF'} — click to toggle` : 'Hardware AGC: Not exposed by driver'}">${SVG_AGC}AGC</button>` : ''}
             ${ep.dataFlow === 'Capture' ? `<button type="button" class="fx-chip ${ep.micLoudnessEnabled === true ? 'on-amber' : ''}" ${ep.micLoudnessEnabled !== undefined && ep.micLoudnessEnabled !== null ? `data-q-mic-loud="${esc(ep.id)}" data-cur="${ep.micLoudnessEnabled ? 1 : 0}"` : 'disabled'} data-tip="${ep.micLoudnessEnabled !== undefined && ep.micLoudnessEnabled !== null ? `Hardware Loudness: ${ep.micLoudnessEnabled ? 'ON' : 'OFF'} — click to toggle` : 'Hardware Loudness: Not exposed by driver'}">${SVG_LOUD}Loud</button>` : ''}
-            <button type="button" class="fx-chip ${exclOn ? 'on-cyan' : ''}" data-q-excl="${esc(ep.id)}" data-cur="${exclOn ? 1 : 0}" data-tip="Allow Exclusive Mode (Ex.A): ${exclOn ? 'ON' : 'OFF'}">${SVG_LOCK_ON}Ex.A</button>
-            <button type="button" class="fx-chip ${ep.exclusiveModePriority ? 'on-violet' : ''}" data-q-excl-prio="${esc(ep.id)}" data-cur="${ep.exclusiveModePriority ? 1 : 0}" data-tip="Exclusive Priority (Ex.P): ${ep.exclusiveModePriority ? 'ON' : 'OFF'}">${SVG_BOLT}Ex.P</button>
-            <button type="button" class="fx-chip raw-all" data-q-raw-ep="${esc(ep.id)}" data-flow="${esc(ep.dataFlow)}" data-tip="1-click bypass ALL supported effects (${ep.dataFlow === 'Capture' ? 'APO, Voice Clarity, Ducking, Ex.A/P, HW AGC, Loudness' : 'APO/SysFx + Ex.A/P'})">${SVG_SHIELD}Raw</button>
-          </div>` : ''}
+            <button type="button" class="fx-chip ${exclOn ? 'on-cyan' : ''}" data-q-excl="${esc(ep.id)}" data-cur="${exclOn ? 1 : 0}" data-tip="Allow Exclusive Mode (Ex.A): ${exclOn ? 'ON' : 'OFF'} — click to toggle">${SVG_LOCK_ON}Ex.A</button>
+            <button type="button" class="fx-chip ${ep.exclusiveModePriority ? 'on-violet' : ''}" data-q-excl-prio="${esc(ep.id)}" data-cur="${ep.exclusiveModePriority ? 1 : 0}" data-tip="Exclusive Priority (Ex.P): ${ep.exclusiveModePriority ? 'ON' : 'OFF'} — click to toggle">${SVG_BOLT}Ex.P</button>
+            <button type="button" class="fx-chip raw-all ${isRawOn ? 'raw-active' : ''}" data-q-raw-ep="${esc(ep.id)}" data-cur="${isRawOn ? 1 : 0}" data-flow="${esc(ep.dataFlow)}" data-tip="${isRawOn ? 'Raw Mode is ON (APO bypassed + Ex.A/P ON). Click to restore APO enhancements.' : `Click to enable Raw Mode (${ep.dataFlow === 'Capture' ? 'bypass APO, Voice Clarity, HW AGC/Loudness + Ex.A/P ON' : 'bypass APO/SysFx + Ex.A/P ON'})`}">${SVG_SHIELD}${isRawOn ? 'Raw ON' : 'Raw'}</button>
+          </div>`;
+          })() : ''}
           ${allEps.length > 1 ? `<div style="width:100%;font-size:9.5px;color:var(--text-muted);font-family:var(--mono);margin-top:2px">+${allEps.length - 1} more endpoint${allEps.length === 2 ? '' : 's'} — see Inspector drawer</div>` : ''}
         </div>`;
       } else if (n.category === 'App' && s) {
         const sess = s.sessions.find(x => x.key === n.refId);
+        const memberSessions = Array.isArray(n._memberSessions) && n._memberSessions.length > 1 ? n._memberSessions : null;
         if (sess) {
           const volPct = Math.round(sess.volumeScalar * 100);
+          const volDb = scalarToDbLabel(sess.volumeScalar);
+          const isSolo = state.soloSessionBackup?.soloKey === sess.key;
           const outEps = s.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Render');
           const inEps = s.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Capture');
           const curOut = sess.persistedOutputEndpointId || '';
           const curIn = sess.persistedInputEndpointId || '';
           const effOutEp = outEps.find(e => e.id === curOut) || outEps.find(e => e.isDefaultConsole) || outEps[0];
           const effInEp = inEps.find(e => e.id === curIn) || inEps.find(e => e.isDefaultConsole) || inEps[0];
+          const outScopeTxt = curOut ? `override` : `global default`;
+          const inScopeTxt = curIn ? `override` : `global default`;
+          const outRawOn = effOutEp && effOutEp.disableSysFx === true && effOutEp.allowExclusiveMode && effOutEp.exclusiveModePriority;
           const outFxHtml = effOutEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:1px;margin-top:2px;grid-column:1 / -1">
-            <button type="button" class="fx-chip ${effOutEp.disableSysFx !== true ? 'on-amber' : ''}" data-q-sysfx="${esc(effOutEp.id)}" data-cur="${effOutEp.disableSysFx === true ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)}] APO/SysFx">${SVG_FX_ON}APO</button>
-            <button type="button" class="fx-chip ${effOutEp.allowExclusiveMode ? 'on-cyan' : ''}" data-q-excl="${esc(effOutEp.id)}" data-cur="${effOutEp.allowExclusiveMode ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)}] Ex.A">${SVG_LOCK_ON}Ex.A</button>
-            <button type="button" class="fx-chip ${effOutEp.exclusiveModePriority ? 'on-violet' : ''}" data-q-excl-prio="${esc(effOutEp.id)}" data-cur="${effOutEp.exclusiveModePriority ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)}] Ex.P">${SVG_BOLT}Ex.P</button>
-            <button type="button" class="fx-chip raw-all" data-q-raw-ep="${esc(effOutEp.id)}" data-flow="Render" data-tip="Bypass ALL Output FX on '${esc(effOutEp.friendlyName)}'">${SVG_SHIELD}Raw</button>
+            <button type="button" class="fx-chip ${effOutEp.disableSysFx !== true ? 'on-amber' : ''}" data-q-sysfx="${esc(effOutEp.id)}" data-cur="${effOutEp.disableSysFx === true ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)} — ${outScopeTxt}] APO/SysFx: ${effOutEp.disableSysFx !== true ? 'ON' : 'OFF'}">${SVG_FX_ON}APO</button>
+            <button type="button" class="fx-chip ${effOutEp.allowExclusiveMode ? 'on-cyan' : ''}" data-q-excl="${esc(effOutEp.id)}" data-cur="${effOutEp.allowExclusiveMode ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)} — ${outScopeTxt}] Ex.A: ${effOutEp.allowExclusiveMode ? 'ON' : 'OFF'}">${SVG_LOCK_ON}Ex.A</button>
+            <button type="button" class="fx-chip ${effOutEp.exclusiveModePriority ? 'on-violet' : ''}" data-q-excl-prio="${esc(effOutEp.id)}" data-cur="${effOutEp.exclusiveModePriority ? 1 : 0}" data-tip="[${esc(effOutEp.friendlyName)} — ${outScopeTxt}] Ex.P: ${effOutEp.exclusiveModePriority ? 'ON' : 'OFF'}">${SVG_BOLT}Ex.P</button>
+            <button type="button" class="fx-chip raw-all ${outRawOn ? 'raw-active' : ''}" data-q-raw-ep="${esc(effOutEp.id)}" data-cur="${outRawOn ? 1 : 0}" data-flow="Render" data-tip="${outRawOn ? `Raw Mode ON on '${esc(effOutEp.friendlyName)}' (${outScopeTxt}) — click to restore APO` : `Enable Raw Mode on '${esc(effOutEp.friendlyName)}' (${outScopeTxt})`}">${SVG_SHIELD}${outRawOn ? 'Raw ON' : 'Raw'}</button>
           </div>` : '';
+          const inRawOn = effInEp && effInEp.disableSysFx === true && effInEp.allowExclusiveMode && effInEp.exclusiveModePriority && effInEp.micAgcEnabled !== true && effInEp.micLoudnessEnabled !== true;
           const inFxHtml = effInEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:1px;margin-top:2px;grid-column:1 / -1">
-            <button type="button" class="fx-chip ${effInEp.disableSysFx !== true ? 'on-amber' : ''}" data-q-sysfx="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}" data-tip="[${esc(effInEp.friendlyName)}] Mic APO/SysFx">${SVG_FX_ON}APO</button>
+            <button type="button" class="fx-chip ${effInEp.disableSysFx !== true ? 'on-amber' : ''}" data-q-sysfx="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}" data-tip="[${esc(effInEp.friendlyName)} — ${inScopeTxt}] Mic APO/SysFx: ${effInEp.disableSysFx !== true ? 'ON' : 'OFF'}">${SVG_FX_ON}APO</button>
             <button type="button" class="fx-chip ${effInEp.hasVoiceClarityApo && effInEp.disableSysFx !== true ? 'on-amber' : ''}" ${effInEp.hasVoiceClarityApo ? `data-q-sysfx="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}"` : 'disabled'} data-tip="Voice Clarity">${SVG_VC}VC</button>
             <button type="button" class="fx-chip ${effInEp.micAgcEnabled === true ? 'on-amber' : ''}" ${effInEp.micAgcEnabled !== undefined && effInEp.micAgcEnabled !== null ? `data-q-mic-agc="${esc(effInEp.id)}" data-cur="${effInEp.micAgcEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW AGC">${SVG_AGC}AGC</button>
             <button type="button" class="fx-chip ${effInEp.micLoudnessEnabled === true ? 'on-amber' : ''}" ${effInEp.micLoudnessEnabled !== undefined && effInEp.micLoudnessEnabled !== null ? `data-q-mic-loud="${esc(effInEp.id)}" data-cur="${effInEp.micLoudnessEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW Loudness">${SVG_LOUD}Loud</button>
-            <button type="button" class="fx-chip ${effInEp.allowExclusiveMode ? 'on-cyan' : ''}" data-q-excl="${esc(effInEp.id)}" data-cur="${effInEp.allowExclusiveMode ? 1 : 0}" data-tip="[${esc(effInEp.friendlyName)}] Mic Ex.A">${SVG_LOCK_ON}Ex.A</button>
-            <button type="button" class="fx-chip raw-all" data-q-raw-ep="${esc(effInEp.id)}" data-flow="Capture" data-tip="Bypass ALL Mic FX on '${esc(effInEp.friendlyName)}'">${SVG_SHIELD}Raw</button>
+            <button type="button" class="fx-chip ${effInEp.allowExclusiveMode ? 'on-cyan' : ''}" data-q-excl="${esc(effInEp.id)}" data-cur="${effInEp.allowExclusiveMode ? 1 : 0}" data-tip="[${esc(effInEp.friendlyName)} — ${inScopeTxt}] Mic Ex.A: ${effInEp.allowExclusiveMode ? 'ON' : 'OFF'}">${SVG_LOCK_ON}Ex.A</button>
+            <button type="button" class="fx-chip raw-all ${inRawOn ? 'raw-active' : ''}" data-q-raw-ep="${esc(effInEp.id)}" data-cur="${inRawOn ? 1 : 0}" data-flow="Capture" data-tip="${inRawOn ? `Raw Mic ON on '${esc(effInEp.friendlyName)}' (${inScopeTxt}) — click to restore APO` : `Enable Raw Mic Mode on '${esc(effInEp.friendlyName)}' (${inScopeTxt})`}">${SVG_SHIELD}${inRawOn ? 'Raw ON' : 'Raw'}</button>
           </div>` : '';
-          controlsHtml = `<div class="node-quick-controls">
-            <input type="range" class="ctrl-slider" data-q-sess-vol="${esc(sess.key)}" min="0" max="100" value="${volPct}" data-tip="Adjust app session volume" />
-            <span class="q-val" data-q-val-for="sess:${esc(sess.key)}">${volPct}%</span>
-            <button type="button" class="mini-btn ${sess.isMuted ? 'danger active' : ''}" data-q-sess-mute="${esc(sess.key)}" data-cur="${sess.isMuted ? 1 : 0}">${sess.isMuted ? 'Unmute' : 'Mute'}</button>
+          const isCaptureOnly = sess.dataFlow === 'Capture' && !memberSessions;
+          const outRouteBlock = `<div class="node-route-grid">
+            <span class="node-route-lbl out">OUT</span>
+            <select class="node-route-sel" data-q-app-route-pid="${sess.processId}" data-q-app-route-flow="Render" data-tip="Switch Output device for ${esc(sess.friendlyAppName || sess.processName)} (PID ${sess.processId}) via Windows IAudioPolicyConfig.">
+              <option value="" ${curOut === '' ? 'selected' : ''}>System Default Output</option>
+              ${outEps.map(e => `<option value="${esc(e.id)}" ${curOut === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+            </select>
+            ${outFxHtml}
+          </div>`;
+          const inRouteBlock = `<div class="node-route-grid">
+            <span class="node-route-lbl in">IN</span>
+            <select class="node-route-sel" data-q-app-route-pid="${sess.processId}" data-q-app-route-flow="Capture" data-tip="Switch Input (Mic) device for ${esc(sess.friendlyAppName || sess.processName)} (PID ${sess.processId}) via Windows IAudioPolicyConfig.">
+              <option value="" ${curIn === '' ? 'selected' : ''}>System Default Input</option>
+              ${inEps.map(e => `<option value="${esc(e.id)}" ${curIn === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
+            </select>
+            ${inFxHtml}
+          </div>`;
+          const multiSessHtml = memberSessions
+            ? `<div class="app-multi-list">
+                <div class="app-multi-hdr">All Active Sessions (${memberSessions.length})</div>
+                ${memberSessions.map(ms => {
+                  const mShort = (ms.endpointName || '').replace(/\s*\([^)]+\)\s*$/, '').trim();
+                  const mLive = !ms.isMuted && ms.peakLevel > getLiveThreshold();
+                  return `<div class="app-multi-row">
+                    <span class="app-stack-dot ${mLive ? 'live' : (ms.state === 'Active' ? 'stream' : '')}"></span>
+                    <span class="app-flow-tag ${ms.dataFlow === 'Capture' ? 'in' : 'out'}">${ms.dataFlow === 'Capture' ? 'IN' : 'OUT'}</span>
+                    <span class="app-multi-ep" title="${esc(ms.endpointName)}">${esc(mShort)}</span>
+                    <span class="app-multi-vol">${ms.isMuted ? 'M' : `${Math.round(ms.volumeScalar * 100)}%`}</span>
+                    <button type="button" class="app-stack-mute ${ms.isMuted ? 'muted' : ''}" data-q-sess-mute="${esc(ms.key)}" data-cur="${ms.isMuted ? 1 : 0}" title="${ms.isMuted ? 'Unmute' : 'Mute'}">M</button>
+                  </div>`;
+                }).join('')}
+              </div>`
+            : '';
+          const oppNote = isCaptureOnly
+            ? `<details class="opp-override-det"><summary>+ Output Override &amp; FX</summary>${outRouteBlock}</details>`
+            : `<details class="opp-override-det"><summary>+ Mic Override &amp; FX</summary>${inRouteBlock}</details>`;
+          controlsHtml = `<div class="node-quick-controls" style="flex-direction:column;align-items:stretch;gap:5px">
+            ${multiSessHtml}
+            <div style="display:flex;align-items:center;gap:5px;width:100%">
+              <input type="range" class="ctrl-slider" style="flex:1" data-q-sess-vol="${esc(sess.key)}" min="0" max="100" value="${volPct}" data-tip="Adjust app session volume (${volPct}% · ${volDb})" />
+              <span class="q-val" data-q-val-for="sess:${esc(sess.key)}">${volPct}%</span>
+              <button type="button" class="mini-btn ${sess.isMuted ? 'danger active' : ''}" data-q-sess-mute="${esc(sess.key)}" data-cur="${sess.isMuted ? 1 : 0}">${sess.isMuted ? 'Unmute' : 'Mute'}</button>
+              ${sess.processId > 0 ? `<button type="button" class="mini-btn ${isSolo ? 'solo-on' : ''}" data-q-sess-solo="${esc(sess.key)}" data-tip="${isSolo ? 'Disable Solo and restore previous mute states' : 'Solo: mute all other active apps of this flow'}">S</button>` : ''}
+            </div>
             ${sess.processId > 0 ? `
-            <div class="node-route-grid">
-              <span class="node-route-lbl out">OUT</span>
-              <select class="node-route-sel" data-q-app-route-pid="${sess.processId}" data-q-app-route-flow="Render" data-tip="Switch Output device for ${esc(sess.processName)} (PID ${sess.processId}) via Windows IAudioPolicyConfig.">
-                <option value="" ${curOut === '' ? 'selected' : ''}>System Default Output</option>
-                ${outEps.map(e => `<option value="${esc(e.id)}" ${curOut === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
-              </select>
-              ${outFxHtml}
-              <span class="node-route-lbl in">IN</span>
-              <select class="node-route-sel" data-q-app-route-pid="${sess.processId}" data-q-app-route-flow="Capture" data-tip="Switch Input (Mic) device for ${esc(sess.processName)} (PID ${sess.processId}) via Windows IAudioPolicyConfig.">
-                <option value="" ${curIn === '' ? 'selected' : ''}>System Default Input</option>
-                ${inEps.map(e => `<option value="${esc(e.id)}" ${curIn === e.id ? 'selected' : ''}>${esc(e.friendlyName)}</option>`).join('')}
-              </select>
-              ${inFxHtml}
+              ${isCaptureOnly ? inRouteBlock : outRouteBlock}
+              ${!curOut && !isCaptureOnly ? `<div class="app-scope-hint">FX chips affect System Default Output globally</div>` : (!curIn && isCaptureOnly ? `<div class="app-scope-hint">FX chips affect System Default Input globally</div>` : '')}
+              ${oppNote}
+            ` : ''}
+            ${sess.exePath ? `<div style="display:flex;gap:4px;justify-content:flex-end;margin-top:2px">
+              <button type="button" class="mini-btn" data-q-open-loc="${esc(sess.exePath)}" title="Show executable in Explorer">Folder</button>
+              <button type="button" class="mini-btn" data-q-copy="${esc(sess.exePath)}" title="Copy executable path">Copy Path</button>
             </div>` : ''}
           </div>`;
         }
@@ -2401,29 +2697,35 @@
       const healthDot = n.healthLevel
         ? `<span class="node-health-dot ${n.healthLevel}" data-tip="${esc((n.healthIssues || []).join('\n'))}">!</span>`
         : '';
-      const badgeCls = n.hasLiveAudio ? 'live' : (n.badge === 'BYPASSED' ? 'warn' : (n.isActiveSignal ? 'stream' : ''));
+      const badgeCls = n.hasLiveAudio ? 'live' : ((n.badge === 'BYPASSED' || n.badge === 'MUTED') ? 'warn' : (n.isActiveSignal ? 'stream' : ''));
+      const badgeMutedCls = n.badge === 'MUTED' ? 'muted-b' : '';
       const hasMeter = n.category === 'App' || isEp || n.category === 'RouterBus' || n.category === 'Plugin';
-      const hasApisLine = n.category === 'App' && n.metrics?.APIs;
+      const isAppCard = n.category === 'App';
+      const hasApisLine = false;
       const pct = peakToMeterPct(n.peakLevel);
-      const mainSub = hasApisLine
-        ? `PID ${n.metrics.PID} · ${n.metrics.Volume}${n.hasLiveAudio && n.metrics.Peak ? ` · ${n.metrics.Peak.split(' (')[0]}` : ''}`
-        : n.subtitle;
+      const mainSub = n.subtitle;
 
       if (n.category === 'AppGroup') {
         const hasExpRow = (n._groupedApps || []).some(({ node: an }) => state.selectedGroupItemId === an.id);
         const rowsHtml = (n._groupedApps || []).map(({ node: an, sess }) => {
           const dotCls = an.hasLiveAudio ? 'live' : (an.isActiveSignal ? 'stream' : '');
           const isRowExp = state.selectedGroupItemId === an.id;
-          const tip = `${sess.processName} (PID ${sess.processId}) · ${(sess.detectedAudioApis || []).join(', ')} · Vol ${Math.round(sess.volumeScalar * 100)}%${an.metrics?.Peak ? ` · ${an.metrics.Peak}` : ''}`;
+          const appDisp = sess.friendlyAppName || sess.processName;
+          const tip = `${appDisp} (PID ${sess.processId}) · WASAPI${sess.loadedLegacyDlls?.length ? ` (DLLs: ${sess.loadedLegacyDlls.join(', ')})` : ''} · Vol ${Math.round(sess.volumeScalar * 100)}%${an.metrics?.Peak ? ` · ${an.metrics.Peak}` : ''}`;
           const rowPorts = state.snapshot?.plugins?.enabled
-            ? `<span class="port-handle row-port in-port" data-port-node="${esc(an.id)}" data-port-dir="in" title="Drop wire into ${esc(sess.processName)}"></span><span class="port-handle row-port out-port" data-port-node="${esc(an.id)}" data-port-dir="out" title="Drag wire from ${esc(sess.processName)}"></span>`
+            ? `<span class="port-handle row-port in-port" data-port-node="${esc(an.id)}" data-port-dir="in" title="Drop wire into ${esc(appDisp)}"></span><span class="port-handle row-port out-port" data-port-node="${esc(an.id)}" data-port-dir="out" title="Drag wire from ${esc(appDisp)}"></span>`
+            : '';
+          const icoHtml = sess.iconDataUrl
+            ? `<img class="app-stack-ico" src="${sess.iconDataUrl}" alt="" />`
             : '';
           return `<div class="dev-row-wrap">
             <div class="app-stack-row ${isRowExp ? 'row-active' : ''}" data-stack-sess="${esc(sess.key)}" data-row-node-id="${esc(an.id)}" data-tip="${esc(tip)}">
               ${rowPorts}
               <span class="app-stack-dot ${dotCls}"></span>
-              <span class="app-stack-name">${esc(sess.processName)}</span>
-              <button type="button" class="app-stack-mute ${sess.isMuted ? 'muted' : ''}" data-q-sess-mute="${esc(sess.key)}" data-cur="${sess.isMuted ? 1 : 0}" title="${sess.isMuted ? 'Unmute' : 'Mute'} ${esc(sess.processName)}">M</button>
+              ${icoHtml}
+              <span class="app-stack-name">${esc(appDisp)}</span>
+              <span class="app-stack-vol">${sess.isMuted ? 'M' : `${Math.round(sess.volumeScalar * 100)}%`}</span>
+              <button type="button" class="app-stack-mute ${sess.isMuted ? 'muted' : ''}" data-q-sess-mute="${esc(sess.key)}" data-cur="${sess.isMuted ? 1 : 0}" title="${sess.isMuted ? 'Unmute' : 'Mute'} ${esc(appDisp)}">M</button>
             </div>
             ${isRowExp ? `<div class="dev-row-expanded">${buildExpandedDetailsHtml(an)}</div>` : ''}
           </div>`;
@@ -2511,11 +2813,14 @@
       })();
       const revealedTag = n._revealedForWire ? `<span class="wire-revealed-tag">Hidden</span>` : '';
       const canWireNode = n.category === 'Plugin' ||
+        n.category === 'App' ||
         n.category.startsWith('Endpoint') ||
         n.category === 'KSTopology' ||
         ((n.category === 'MME' || n.category === 'DirectSound' || n.category === 'ASIO') && (!!n.metrics?.MappedEndpointId || !!n.metrics?.MappedCaptureEndpointId));
-      const wirePortsHtml = (state.snapshot?.plugins?.enabled && canWireNode)
-        ? `<div class="port-handle in-port" data-port-node="${esc(n.id)}" data-port-dir="in" title="${n.category === 'Plugin' ? 'Plugin Input — drag or drop wire here' : 'Drop Plugin Output here'}"></div><div class="port-handle out-port" data-port-node="${esc(n.id)}" data-port-dir="out" title="${n.category === 'Plugin' ? 'Drag wire from Plugin Output to target node' : 'Drag wire to a Plugin Input'}"></div>`
+      const wirePortsHtml = ((state.snapshot?.plugins?.enabled || n.category === 'App') && canWireNode)
+        ? (n.category === 'App'
+            ? `<div class="port-handle out-port" data-port-node="${esc(n.id)}" data-port-dir="out" title="Drag wire onto an Endpoint to route this app (IAudioPolicyConfig)"></div>`
+            : `<div class="port-handle in-port" data-port-node="${esc(n.id)}" data-port-dir="in" title="${n.category === 'Plugin' ? 'Plugin Input — drag or drop wire here' : 'Drop Plugin Output or App wire here'}"></div><div class="port-handle out-port" data-port-node="${esc(n.id)}" data-port-dir="out" title="${n.category === 'Plugin' ? 'Drag wire from Plugin Output to target node' : 'Drag wire to a Plugin Input'}"></div>`)
         : '';
 
       // Render ASIO channels:
@@ -2538,13 +2843,15 @@
           const showPort = !!state.snapshot?.plugins?.enabled;
           const rowCompat = wf && isWireTargetCompatible(wf.fromNodeId, wf.fromDir, chId, n);
           const rowCompatCls = wf ? (chId === wf.fromNodeId ? '' : (rowCompat ? 'row-compat' : 'row-incompat')) : '';
-          const tagCls = isInsert ? 'ins' : (epTargetName ? (dir === 'in' ? 'cap' : 'ren') : 'ins');
+          const tagCls = isInsert ? (dir === 'in' ? 'send' : 'ret') : (epTargetName ? (dir === 'in' ? 'cap' : 'ren') : 'ins');
           const tagTxt = isInsert ? (dir === 'in' ? 'SEND' : 'RET') : (epTargetName ? (dir === 'in' ? 'CAP' : 'REN') : (dir === 'in' ? 'IN' : 'OUT'));
           const tip = isInsert
             ? `#${idx + 1} ${chName} — Native IASIO ${dir === 'in' ? 'Insert Send → VST Input' : 'VST Output → Insert Return'} (enable PATCH INSERT in Voicemeeter)`
             : `#${idx + 1} ${chName}${epTargetName ? ` → ${epTargetName}` : ''} (Drag port to wire VST/DSP)`;
+          // Default INSERT RETURN (Layer 1) dots to the RIGHT edge facing VST plugins (Layer 3) so dots match wire direction cleanly!
+          const defaultSideCls = isInsert ? 'port-side-right' : '';
           return `<div class="asio-ch-row ${rowCompatCls}" data-row-node-id="${esc(chId)}" data-tip="${esc(tip)}">
-            ${showPort ? `<span class="port-handle row-port ${portDir === 'in' ? 'in-port' : 'out-port'}" data-port-node="${esc(chId)}" data-port-dir="${portDir}" title="${dir === 'in' ? `Drag #${idx + 1} ${chName} to Plugin Input pin` : `Drop Plugin Output pin into #${idx + 1} ${chName}`}"></span>` : ''}
+            ${showPort ? `<span class="port-handle row-port unconn-dim ${portDir === 'in' ? 'in-port' : 'out-port'} ${defaultSideCls}" data-port-node="${esc(chId)}" data-port-dir="${portDir}" title="${dir === 'in' ? `Drag #${idx + 1} ${chName} to Plugin Input pin` : `Drop Plugin Output pin into #${idx + 1} ${chName}`}"></span>` : ''}
             <span class="asio-ch-idx">#${idx + 1}</span>
             <span class="asio-ch-name">${esc(shortLabel || chName)}</span>
             <span class="asio-ch-tag ${tagCls}">${tagTxt}</span>
@@ -2695,22 +3002,122 @@
         }
       }
       const finalWirePortsHtml = (asioChHtml || pluginPinsHtml) ? '' : wirePortsHtml;
+      if (!state.clipLatches) state.clipLatches = new Map();
+      if (n.peakLevel >= 0.985) {
+        const prevC = state.clipLatches.get(n.id) || 0;
+        if (n.peakLevel > prevC) state.clipLatches.set(n.id, n.peakLevel);
+      }
+      const latchedPeak = state.clipLatches.get(n.id) || 0;
+      const isClipping = n.peakLevel >= 0.985 || latchedPeak > 0;
+      const isHot = !isClipping && n.peakLevel >= 0.89;
+      const dbShort = formatDbShort(n.peakLevel);
+      const holdPeak = isAppCard ? updatePeakHold(n.id, n.peakLevel || 0) : 0;
+      const holdPct = peakToMeterPct(holdPeak);
+      const clipPillHtml = isClipping
+        ? `<button type="button" class="clip-pill" data-clear-clip="${esc(n.id)}" data-tip="0 dBFS clean limit reached (${(20 * Math.log10(Math.max(n.peakLevel, latchedPeak))).toFixed(1)} dBFS)! Click to clear clip latch.">CLIP 0dB</button>`
+        : (isHot ? `<span class="clip-pill hot" data-tip="Near 0 dBFS clean limit (${dbShort}) — reduce gain slightly for headroom.">HOT</span>` : '');
+      const diagSummary = (msg) => {
+        if (/CLIPPING|0 dBFS/i.test(msg)) return 'CLIP 0dB';
+        if (/Near 0 dBFS/i.test(msg)) return 'HOT ≈0dB';
+        if (/Route change pending/i.test(msg)) return 'RESTART TO MOVE';
+        if (/volume is 0%/i.test(msg)) return '0% VOL';
+        if (/MUTED/i.test(msg)) return 'MUTED';
+        if (/volume is at 0%/i.test(msg)) return '0% VOL';
+        if (/SRC active|SR mismatch|Sample rate mismatch|≠/i.test(msg)) {
+          const m = msg.match(/(\d{4,6})\s*Hz.*?(\d{4,6})\s*Hz/);
+          return m ? `SR ${Math.round(Number(m[1]) / 1000 * 10) / 10}k≠${Math.round(Number(m[2]) / 1000 * 10) / 10}k` : 'SR MISMATCH';
+        }
+        if (/Bit-depth/i.test(msg)) return 'BIT TRUNC';
+        if (/downmix/i.test(msg)) return 'DOWNMIX';
+        if (/Idle sleep/i.test(msg)) return 'IDLE SLEEP';
+        if (/HFP|HSP/i.test(msg)) return 'BT HFP';
+        if (/High latency/i.test(msg)) return 'HIGH LAT';
+        if (/XRUN/i.test(msg)) return 'XRUNS';
+        if (/CPU/i.test(msg)) return 'HIGH CPU';
+        if (/Missing ASIO|Driver problem/i.test(msg)) return 'DRIVER ERR';
+        if (/Voice Clarity|Windows 11 effects/i.test(msg)) return 'FX ON';
+        if (/Allow Exclusive/i.test(msg)) return 'Ex.A OFF';
+        return msg.length > 18 ? msg.slice(0, 16) + '…' : msg;
+      };
+      const shownIssues = (n.healthIssues || []).filter(m => !/CLIPPING|0 dBFS/i.test(m) || !isClipping);
+      const dedupMap = new Map();
+      for (const m of shownIssues) {
+        const key = diagSummary(m);
+        const isErr = /MUTED|DRIVER ERR|Missing ASIO|\b0 Hz\b|CLIPPING/i.test(m);
+        if (!dedupMap.has(key)) dedupMap.set(key, { key, count: 1, isErr, msgs: [m] });
+        else {
+          const ex = dedupMap.get(key);
+          ex.count++;
+          if (isErr) ex.isErr = true;
+          ex.msgs.push(m);
+        }
+      }
+      const dedupList = [...dedupMap.values()];
+      const maxPills = isExpanded ? 4 : 2;
+      const diagStripHtml = dedupList.length > 0
+        ? `<div class="node-diag-strip">${dedupList.slice(0, maxPills).map(d => {
+            return `<span class="node-diag-pill ${d.isErr ? 'error' : 'warn'}" data-tip="${esc(d.msgs.join('\n'))}">${d.isErr ? '✕' : '⚠'} ${esc(d.key)}${d.count > 1 ? ` ×${d.count}` : ''}</span>`;
+          }).join('')}${dedupList.length > maxPills ? `<span class="node-diag-pill warn" data-tip="${esc(shownIssues.join('\n'))}">+${dedupList.length - maxPills}</span>` : ''}</div>`
+        : '';
+      const appFlowPill = isAppCard
+        ? `<span class="app-flow-tag ${n.flow === 'Capture' ? 'in' : (n.flow === 'Bidirectional' ? 'io' : 'out')}">${n.flow === 'Capture' ? 'IN' : (n.flow === 'Bidirectional' ? 'I/O' : 'OUT')}</span>`
+        : '';
+      const appCntPill = (isAppCard && Array.isArray(n._memberSessions) && n._memberSessions.length > 1)
+        ? `<span class="app-cnt-pill" title="${n._memberSessions.length} active endpoints grouped under this PID">×${n._memberSessions.length}</span>`
+        : '';
+      const appWinTitleHtml = (isAppCard && n.metrics?.WindowTitle)
+        ? `<div class="app-win-title" title="${esc(n.metrics.WindowTitle)}">${esc(n.metrics.WindowTitle)}</div>`
+        : '';
+      const appLegacyTip = (isAppCard && n.metrics?.LoadedDLLs)
+        ? `\nLoaded legacy DLLs (process-wide): ${n.metrics.LoadedDLLs}`
+        : '';
+      const appMeterHtml = (() => {
+        const isMutedApp = n.metrics?.Muted === 'true';
+        const volPctLbl = isMutedApp ? 'MUTE' : `${n.metrics?.VolPct ?? 100}%`;
+        const isStereo = n.metrics?.PeakR !== undefined;
+        const pkL = Number(n.metrics?.PeakL ?? n.peakLevel ?? 0);
+        const pkR = Number(n.metrics?.PeakR ?? n.peakLevel ?? 0);
+        const pL = isMutedApp ? 0 : peakToMeterPct(pkL);
+        const pR = isMutedApp ? 0 : peakToMeterPct(pkR);
+        const holdPL = peakToMeterPct(updatePeakHold(`${n.id}:L`, isMutedApp ? 0 : pkL));
+        const holdPR = peakToMeterPct(updatePeakHold(`${n.id}:R`, isMutedApp ? 0 : pkR));
+        const muteSvg = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 6h2.6l3.4-2.8v9.6L5.1 10H2.5z"/><path class="sp-wave" d="M11 5.2a4 4 0 0 1 0 5.6"/><path class="sp-x" d="M11 6l3.2 4M14.2 6L11 10"/></svg>`;
+        const barsHtml = isStereo
+          ? `<div class="meter-stereo">
+              <div class="meter-bar stereo-lane ${isClipping ? 'has-clip' : ''}"><div class="meter-fill ch-l" style="clip-path:inset(0 ${100 - pL}% 0 0)"></div><span class="meter-peak-hold ch-l" style="left:${holdPL}%;opacity:${holdPL > 0 ? 1 : 0}"></span></div>
+              <div class="meter-bar stereo-lane ${isClipping ? 'has-clip' : ''}"><div class="meter-fill ch-r" style="clip-path:inset(0 ${100 - pR}% 0 0)"></div><span class="meter-peak-hold ch-r" style="left:${holdPR}%;opacity:${holdPR > 0 ? 1 : 0}"></span></div>
+            </div>`
+          : `<div class="meter-bar meter-ticks ${isClipping ? 'has-clip' : ''}" style="flex:1;margin-top:0"><div class="meter-fill" style="clip-path:inset(0 ${100 - pct}% 0 0)"></div><span class="meter-peak-hold" style="left:${holdPct}%;opacity:${holdPct > 0 ? 1 : 0}"></span></div>`;
+        return `<div class="node-db-row app-meter-row">
+          <button type="button" class="app-inline-mute ${isMutedApp ? 'muted' : ''}" data-q-sess-mute="${esc(n.refId)}" data-cur="${isMutedApp ? 1 : 0}" title="${isMutedApp ? 'Unmute app' : 'Mute app'}">${muteSvg}</button>
+          <span class="app-vol-pct ${isMutedApp ? 'muted' : ''}" title="Mouse wheel over card to adjust volume">${volPctLbl}</span>
+          ${barsHtml}
+          <span class="node-db-val ${isClipping ? 'clip' : (isHot ? 'hot' : '')}">${dbShort}</span>
+          ${clipPillHtml}
+        </div>`;
+      })();
+      const meterRowHtml = isEp
+        ? `<div class="node-meta-row"><div class="meter-bar meter-ticks ${isClipping ? 'has-clip' : ''}" style="flex:1;margin-top:0"><div class="meter-fill" style="clip-path:inset(0 ${100 - pct}% 0 0)"></div></div>${dbShort ? `<span class="node-db-val ${isClipping ? 'clip' : (isHot ? 'hot' : '')}">${dbShort}</span>` : ''}${clipPillHtml}${buildEndpointIconStrip(n, isExpanded)}</div>`
+        : (isAppCard
+            ? appMeterHtml
+            : (hasMeter ? `<div class="node-db-row"><div class="meter-bar meter-ticks ${isClipping ? 'has-clip' : ''}" style="flex:1;margin-top:0"><div class="meter-fill" style="clip-path:inset(0 ${100 - pct}% 0 0)"></div></div>${dbShort ? `<span class="node-db-val ${isClipping ? 'clip' : (isHot ? 'hot' : '')}">${dbShort}</span>` : ''}${clipPillHtml}</div>` : ''));
       return `<div class="node-card ${flowCls} ${offCls} ${sigCls} ${expCls} ${multiCls} ${healthCls} ${plugCls} ${asioChHtml ? 'asio-ch-card' : ''} ${isPinned ? 'pinned-node' : ''} ${wireCls}"
                    data-id="${esc(n.id)}"
-                   style="left:${pos.x}px;top:${pos.y}px;${(asioChHtml || pluginPinsHtml) ? 'height:auto;min-height:' + pos.h + 'px' : 'height:' + pos.h + 'px'}">
+                   style="left:${pos.x}px;top:${pos.y}px;${(asioChHtml || pluginPinsHtml || diagStripHtml) ? 'height:auto;min-height:' + pos.h + 'px' : 'height:' + pos.h + 'px'}">
         ${finalWirePortsHtml}
         <div class="node-top">
           ${healthDot}
           ${pinChip}
           ${appIconHtml}
-          <div class="node-title" title="${esc(n.title)}">${esc(n.title)}${revealedTag}</div>
-          <div class="node-badge ${badgeCls}">${esc(n.badge)}</div>
+          <div class="node-title" data-raw-title="${esc(n.title)}" title="${esc(n.title)}">${esc(n.title)}${revealedTag}</div>
+          ${appCntPill}
+          ${appFlowPill}
+          <div class="node-badge ${badgeCls} ${badgeMutedCls}">${esc(n.badge)}</div>
         </div>
-        <div class="node-sub" title="${esc(n.subtitle)}">${esc(mainSub)}</div>
-        ${hasApisLine ? `<div class="node-sub-apis" title="Loaded audio APIs in process: ${esc(n.metrics.APIs)}">APIs: ${esc(n.metrics.APIs)}</div>` : ''}
-        ${isEp
-          ? `<div class="node-meta-row"><div class="meter-bar" style="flex:1;margin-top:0"><div class="meter-fill" style="width:${pct}%"></div></div>${buildEndpointIconStrip(n, isExpanded)}</div>`
-          : (hasMeter ? `<div class="meter-bar"><div class="meter-fill" style="width:${pct}%"></div></div>` : '')}
+        ${appWinTitleHtml}
+        <div class="node-sub" title="${esc((n.subtitle || '') + appLegacyTip)}">${esc(mainSub)}</div>
+        ${meterRowHtml}
+        ${diagStripHtml}
         ${pluginPinsHtml}
         ${isExpanded ? buildExpandedDetailsHtml(n) : ''}
         ${asioChHtml}
@@ -2812,10 +3219,10 @@
     wireLabelsSvg.setAttribute('height', maxH);
     const CH_COLORS = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#22d3ee', '#f472b6', '#a3e635'];
     const defsHtml = `<defs>
-      <marker id="arr-render" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="#38bdf8"/></marker>
-      <marker id="arr-capture" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="#34d399"/></marker>
-      <marker id="arr-bidirectional" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="#a78bfa"/></marker>
-      ${CH_COLORS.map((hex, i) => `<marker id="arr-ch-${i}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="${hex}"/></marker>`).join('')}
+      <marker id="arr-render" viewBox="0 0 8 8" refX="6.2" refY="4" markerWidth="5.2" markerHeight="5.2" orient="auto"><path d="M 0 1.1 L 6.8 4 L 0 6.9 z" fill="#38bdf8"/></marker>
+      <marker id="arr-capture" viewBox="0 0 8 8" refX="6.2" refY="4" markerWidth="5.2" markerHeight="5.2" orient="auto"><path d="M 0 1.1 L 6.8 4 L 0 6.9 z" fill="#34d399"/></marker>
+      <marker id="arr-bidirectional" viewBox="0 0 8 8" refX="6.2" refY="4" markerWidth="5.2" markerHeight="5.2" orient="auto"><path d="M 0 1.1 L 6.8 4 L 0 6.9 z" fill="#a78bfa"/></marker>
+      ${CH_COLORS.map((hex, i) => `<marker id="arr-ch-${i}" viewBox="0 0 8 8" refX="6.2" refY="4" markerWidth="5.2" markerHeight="5.2" orient="auto"><path d="M 0 1.1 L 6.8 4 L 0 6.9 z" fill="${hex}"/></marker>`).join('')}
     </defs>`;
 
     const edgeDisplayLabel = (e) => {
@@ -2876,6 +3283,8 @@
     // Track parallel lane counts so multi-channel wires sharing a corridor NEVER stack on top of each other!
     const corridorLaneMap = new Map();
     const pairLaneMap = new Map();
+    // Track actual connected port side & color so every HTML connector dot sits EXACTLY where its wire lands!
+    const connectedRowPorts = new Map();
 
     for (const e of edges) {
       const a = state.nodePositions.get(e.fromId);
@@ -2893,10 +3302,12 @@
       const axR = aExp ? a.x + a.w + 25 : a.x + a.w;
       const bxL = bExp ? b.x - 25 : b.x;
       const bxR = bExp ? b.x + b.w + 25 : b.x + b.w;
-      const x1 = isSameLayer ? axR : (isRev ? axL : axR);
-      const y1 = rowY1 !== undefined ? rowY1 : (startPortY.get(e.id) ?? (a.y + a.h / 2));
-      const x2 = isSameLayer ? (bxR + 2) : (isRev ? (bxR + 2) : (bxL - 2));
-      const y2 = rowY2 !== undefined ? rowY2 : (endPortY.get(e.id) ?? (b.y + b.h / 2));
+      const hasRowOut = rowY1 !== undefined;
+      const hasRowIn = rowY2 !== undefined;
+      const x1 = isSameLayer ? (axR + (hasRowOut ? 1 : 0)) : (isRev ? (axL - (hasRowOut ? 1 : 0)) : (axR + (hasRowOut ? 1 : 0)));
+      const y1 = hasRowOut ? rowY1 : (startPortY.get(e.id) ?? (a.y + a.h / 2));
+      const x2 = isSameLayer ? (bxR + 6) : (isRev ? (bxR + (hasRowIn ? 7 : 3)) : (bxL - (hasRowIn ? 7 : 3)));
+      const y2 = hasRowIn ? rowY2 : (endPortY.get(e.id) ?? (b.y + b.h / 2));
       const pk = pairKey(e.fromId, e.toId);
       const hasOpposite = (pairDirs.get(pk)?.size || 0) > 1;
       const pIdx = pairLaneMap.get(pk) || 0;
@@ -2950,8 +3361,12 @@
 
       wiresHtml.push(`<path class="wire ${cls} ${sig} ${kindCls} ${eHealthCls}" data-edge-id="${esc(e.id)}" data-from="${esc(e.fromId)}" data-to="${esc(e.toId)}" marker-end="url(#${markerId})" d="${d}"${styleAttr}></path>`);
       hitsHtml.push(`<path class="wire-hit" data-edge-id="${esc(e.id)}" d="${d}"><title>Click to view connection: ${esc(e.label || e.kind)}</title></path>`);
-      portsHtml.push(`<circle class="port-dot ${cls}" data-edge-id="${esc(e.id)}" data-from="${esc(e.fromId)}" data-to="${esc(e.toId)}" cx="${x1}" cy="${y1}" r="3.2"${dotStyle}/>`);
-      portsHtml.push(`<circle class="port-dot ${cls}" data-edge-id="${esc(e.id)}" data-from="${esc(e.fromId)}" data-to="${esc(e.toId)}" cx="${isRev ? x2 - 2 : x2 + 2}" cy="${y2}" r="2.8"${dotStyle}/>`);
+      // Record exact connected port side & color for row-level HTML connector dots (avoids double dots!)
+      const portHex = dynStroke || (cls === 'capture' ? '#34d399' : (cls === 'bidirectional' ? '#a78bfa' : '#38bdf8'));
+      if (e._origFromId && hasRowOut) connectedRowPorts.set(e._origFromId, { side: isSameLayer ? 'right' : (isRev ? 'left' : 'right'), color: portHex, isLive: !!e.hasLiveAudio });
+      else portsHtml.push(`<circle class="port-dot ${cls}" data-edge-id="${esc(e.id)}" data-from="${esc(e.fromId)}" data-to="${esc(e.toId)}" cx="${x1}" cy="${y1}" r="3.2"${dotStyle}/>`);
+      if (e._origToId && hasRowIn) connectedRowPorts.set(e._origToId, { side: isSameLayer ? 'right' : (isRev ? 'right' : 'left'), color: portHex, isLive: !!e.hasLiveAudio });
+      else portsHtml.push(`<circle class="port-dot ${cls}" data-edge-id="${esc(e.id)}" data-from="${esc(e.fromId)}" data-to="${esc(e.toId)}" cx="${isRev ? x2 - 2 : x2 + 2}" cy="${y2}" r="2.8"${dotStyle}/>`);
 
       if (e.label) {
         const fullLbl = edgeDisplayLabel(e);
@@ -2965,6 +3380,16 @@
 
     wiresSvg.innerHTML = defsHtml + wiresHtml.join('') + portsHtml.join('');
     wireHitSvg.innerHTML = hitsHtml.join('');
+    // Apply exact dynamic side + glowing channel color to every connected HTML row port dot!
+    for (const [portId, info] of connectedRowPorts.entries()) {
+      const pEl = nodesLayer.querySelector(`.port-handle.row-port[data-port-node="${CSS.escape(portId)}"]`);
+      if (!pEl) continue;
+      pEl.classList.remove('unconn-dim', 'port-side-left', 'port-side-right');
+      pEl.classList.add('is-connected', info.side === 'right' ? 'port-side-right' : 'port-side-left');
+      pEl.style.setProperty('--port-clr', info.color);
+      pEl.closest('.asio-ch-row')?.classList.add('is-connected');
+      pEl.closest('.asio-ch-row')?.style.setProperty('border-color', info.color + '88');
+    }
     const prevWireEl = wireLabelsSvg.querySelector('.wire-drag-preview');
     wireLabelsSvg.innerHTML = labelsHtml.join('');
     if (prevWireEl) wireLabelsSvg.appendChild(prevWireEl);
@@ -2989,6 +3414,7 @@
       state.selectedEdgeId = null;
 
     updateHighlightClasses(adj);
+    renderSignalPathBar(nodes, edges);
     if (camAnimRaf === null) applyTransform();
     if (!state.hasFittedOnce && nodes.length > 0 && mapViewport.clientWidth > 0 && mapViewport.clientHeight > 0) {
       state.hasFittedOnce = true;
@@ -2996,7 +3422,80 @@
     }
   }
 
-  // Delegated events on nodesLayer & wireHitSvg (registered once, never re-allocated on 1.5s poll ticks)
+    const signalPathBar = document.getElementById('signalPathBar');
+    function renderSignalPathBar(curNodes, curEdges) {
+      if (!signalPathBar) return;
+      const focusId = state.selectedNodeId;
+      if (!focusId || !curNodes || !curEdges) {
+        signalPathBar.style.display = 'none';
+        return;
+      }
+      const byId = new Map(curNodes.map(x => [x.id, x]));
+      if (!byId.has(focusId)) { signalPathBar.style.display = 'none'; return; }
+
+      // Walk upstream (incoming) and downstream (outgoing) to trace the cleanest active chain
+      const up = [];
+      const seenU = new Set([focusId]);
+      let curU = focusId;
+      while (up.length < 7) {
+        const inc = curEdges.filter(e => e.toId === curU && !seenU.has(e.fromId) && byId.has(e.fromId));
+        if (!inc.length) break;
+        inc.sort((a, b) => (b.hasLiveAudio ? 4 : 0) + (b.isActiveSignal ? 2 : 0) - ((a.hasLiveAudio ? 4 : 0) + (a.isActiveSignal ? 2 : 0)));
+        const pick = inc[0].fromId;
+        seenU.add(pick);
+        up.unshift(pick);
+        curU = pick;
+      }
+      const down = [];
+      const seenD = new Set([focusId, ...up]);
+      let curD = focusId;
+      while (down.length < 7) {
+        const out = curEdges.filter(e => e.fromId === curD && !seenD.has(e.toId) && byId.has(e.toId));
+        if (!out.length) break;
+        out.sort((a, b) => (b.hasLiveAudio ? 4 : 0) + (b.isActiveSignal ? 2 : 0) - ((a.hasLiveAudio ? 4 : 0) + (a.isActiveSignal ? 2 : 0)));
+        const pick = out[0].toId;
+        seenD.add(pick);
+        down.push(pick);
+        curD = pick;
+      }
+
+      const chain = [...up, focusId, ...down];
+      if (chain.length < 2) { signalPathBar.style.display = 'none'; return; }
+      const shortTitle = (n) => {
+        let t = (n.title || n.id).replace(/^\((.+)\)$/, '$1').trim();
+        if (t.length > 20) t = t.slice(0, 18) + '…';
+        const role = n.layer === 4 ? ' [KS]' : (n.layer === 5 ? ' [DRV]' : (n.layer === 6 ? (n.badge?.includes('BT') ? ' [BT]' : ' [HW]') : ''));
+        return t + role;
+      };
+      signalPathBar.innerHTML = `<span class="sp-label">Signal Path</span>` + chain.map((id, i) => {
+        const n = byId.get(id);
+        const hCls = n.healthLevel === 'error' ? 'error' : (n.healthLevel === 'warn' ? 'warn' : '');
+        const dotCls = n.healthLevel === 'error' ? 'error' : (n.healthLevel === 'warn' ? 'warn' : (n.hasLiveAudio ? 'live' : ''));
+        const curCls = id === focusId ? 'current' : '';
+        const arrow = i < chain.length - 1 ? `<span class="sp-arrow">→</span>` : '';
+        return `<button type="button" class="sp-hop ${curCls} ${hCls}" data-sp-jump="${esc(id)}" title="${esc(n.layerName + ': ' + n.title + (n.healthIssues?.length ? '\n' + n.healthIssues.join('\n') : ''))}"><span class="sp-dot ${dotCls}"></span>${esc(shortTitle(n))}</button>${arrow}`;
+      }).join('');
+      signalPathBar.style.display = 'flex';
+    }
+    signalPathBar?.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    signalPathBar?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const btn = ev.target.closest('[data-sp-jump]');
+      if (!btn) return;
+      const targetId = btn.dataset.spJump;
+      const n = state._mapNodesById?.get(targetId);
+      if (!n) return;
+      state.selectedNodeId = targetId;
+      state.selectedEdgeId = null;
+      state.selectedInspect = { refType: n.refType, refId: n.refId };
+      inspector.classList.remove('collapsed');
+      clearDirtyInspector();
+      refreshInspectorFromState();
+      renderRoutingMap();
+      zoomToNode(targetId);
+    });
+
+    // Delegated events on nodesLayer & wireHitSvg (registered once, never re-allocated on 1.5s poll ticks)
   let hoverDelayTimer = null;
   let wireDragState = null;
 
@@ -3126,6 +3625,9 @@
     const isFirst = idx <= 0;
     const isLast = idx < 0 || idx >= layerArr.length - 1;
     const isPlugin = node.category === 'Plugin';
+    const isApp = node.category === 'App';
+    const appSess = isApp ? state.snapshot?.sessions?.find(x => x.key === node.refId) : null;
+    const isSoloApp = appSess && state.soloSessionBackup?.soloKey === appSess.key;
     const pn = isPlugin ? (state.snapshot?.plugins?.nodes || []).find(x => `plugin:${x.id}` === cardId) : null;
     const rt = pn ? ((state.snapshot?.plugins?.runtimeStates || {})[pn.id] || {}) : null;
 
@@ -3134,6 +3636,13 @@
         <div class="ctx-title">${esc(node.title)}</div>
         <div class="ctx-sub">${esc(node.layerName)} · #${idx + 1}/${layerArr.length || 1}</div>
       </div>
+      ${appSess ? `
+        <button class="ctx-item" data-ctx="appMute"><span>${appSess.isMuted ? '🔊 Unmute App' : '🔇 Mute App'}</span><span class="ctx-hint">${Math.round(appSess.volumeScalar * 100)}%</span></button>
+        ${appSess.processId > 0 ? `<button class="ctx-item" data-ctx="appSolo"><span>${isSoloApp ? 'Restore All (Solo OFF)' : '🎯 Solo App'}</span><span class="ctx-hint">${appSess.dataFlow}</span></button>` : ''}
+        ${appSess.exePath ? `<button class="ctx-item" data-ctx="appFolder"><span>Open File Location</span><span class="ctx-hint">Explorer</span></button>` : ''}
+        ${appSess.processId > 0 ? `<button class="ctx-item" data-ctx="appCopyPid"><span>Copy PID (${appSess.processId})</span><span class="ctx-hint">Copy</span></button>` : ''}
+        ${appSess.exePath ? `<button class="ctx-item" data-ctx="appCopyPath"><span>Copy Exe Path</span><span class="ctx-hint">Copy</span></button>` : ''}
+        <div class="ctx-sep"></div>` : ''}
       <button class="ctx-item" data-ctx="pin"><span>${isPinned ? 'Unpin Node' : '📌 Pin Node (Always Show)'}</span><span class="ctx-hint">${isPinned ? 'Pinned' : 'Keep'}</span></button>
       <div class="ctx-sep"></div>
       <button class="ctx-item" data-ctx="top" ${isFirst ? 'disabled' : ''}><span>⤒ Move to Top</span><span class="ctx-hint">Lane</span></button>
@@ -3198,6 +3707,19 @@
         postCmd(rt?.isRunning ? 'stopPluginEngine' : 'startPluginEngine', { id: pn.id });
       } else if (act === 'plGui' && pn) {
         postCmd('openPluginEditor', { id: pn.id });
+      } else if (act === 'appMute' && appSess) {
+        const nextMute = !appSess.isMuted;
+        appSess.isMuted = nextMute;
+        renderRoutingMap();
+        postCmd('setSessionAudio', { endpointId: appSess.endpointId, pid: appSess.processId, sessionInstanceId: appSess.sessionInstanceIdentifier, mute: nextMute });
+      } else if (act === 'appSolo' && appSess) {
+        toggleSoloSession(appSess);
+      } else if (act === 'appFolder' && appSess?.exePath) {
+        postCmd('openFileLocation', { path: appSess.exePath });
+      } else if (act === 'appCopyPid' && appSess) {
+        navigator.clipboard?.writeText(String(appSess.processId)).then(() => showToast(`Copied PID ${appSess.processId}`)).catch(() => {});
+      } else if (act === 'appCopyPath' && appSess?.exePath) {
+        navigator.clipboard?.writeText(appSess.exePath).then(() => showToast('Copied executable path')).catch(() => {});
       }
     };
   });
@@ -3433,6 +3955,20 @@
     const toPin = parsePluginPin(targetNodeId);
     const fromBase = fromPin ? fromPin.baseId : drag.fromNodeId;
     const toBase = toPin ? toPin.baseId : targetNodeId;
+    // Per-app drag-to-route: App -> Endpoint calls Windows IAudioPolicyConfig (setAppEndpoint)
+    if (fromBase.startsWith('app:') || fromBase.startsWith('apppid:')) {
+      const appNode = state._mapNodesById?.get(fromBase) || state.snapshot?.graph?.nodes?.find(n => n.id === fromBase);
+      const sess = appNode ? state.snapshot?.sessions?.find(x => x.key === appNode.refId) : null;
+      const targetEpId = toBase.startsWith('ep:') ? toBase.slice(3) : (candNode?.refType === 'Endpoint' ? candNode.refId : '');
+      const targetEp = targetEpId ? state.snapshot?.endpoints?.find(e => e.id === targetEpId) : null;
+      if (sess && sess.processId > 0 && targetEp && targetEp.state === 'Active' && targetEp.dataFlow === sess.dataFlow) {
+        postCmd('setAppEndpoint', { pid: sess.processId, flow: targetEp.dataFlow, endpointId: targetEp.id });
+        showToast(`Routing ${sess.friendlyAppName || sess.processName} → ${targetEp.friendlyName}`);
+      } else {
+        showToast(`Drop onto an active ${appNode?.flow === 'Capture' ? 'Input (Mic)' : 'Output'} Endpoint to route this app.`, true);
+      }
+      return;
+    }
     if (!isWireTargetCompatible(fromBase, drag.fromDir, toBase, candNode)) {
       showToast('Incompatible connection. Plugin Input needs Render/Capture/ASIO/Plugin; Plugin Output needs Render/ASIO/Plugin.', true);
       return;
@@ -3525,13 +4061,34 @@
       if (pn) postCmd('updatePluginNode', { ...pn, gainDb: Number(t.value) });
     }
   });
-      nodesLayer.addEventListener('click', (ev) => {
+      laneHeaders.addEventListener('click', (ev) => {
+    const fp = ev.target.closest('[data-app-filter]');
+    if (fp) {
+      ev.stopPropagation();
+      state.appFilter = fp.dataset.appFilter || 'all';
+      renderRoutingMap();
+      return;
+    }
+    const cs = ev.target.closest('[data-clear-solo]');
+    if (cs && state.soloSessionBackup) {
+      ev.stopPropagation();
+      const sObj = state.snapshot?.sessions?.find(x => x.key === state.soloSessionBackup.soloKey);
+      if (sObj) toggleSoloSession(sObj);
+      else { state.soloSessionBackup = null; renderRoutingMap(); }
+    }
+  });
+
+  nodesLayer.addEventListener('click', (ev) => {
     if (ev.target.closest('.port-handle')) { ev.stopPropagation(); return; }
     if (ev.target.tagName === 'SELECT') { ev.stopPropagation(); return; }
-    const qBtn = ev.target.closest('button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-vm-param], button[data-q-vm-ins], button[data-q-plugin-bypass], button[data-q-plugin-del], button[data-q-plugin-engine], button[data-q-plugin-gui], button[data-q-pl-ch], button[data-q-pl-flag], button[data-q-asio-toggle], input[type="range"]');
+    const qBtn = ev.target.closest('button[data-clear-clip], button[data-q-excl], button[data-q-excl-prio], button[data-q-sysfx], button[data-q-mic-agc], button[data-q-mic-loud], button[data-q-raw-ep], button[data-q-ep-mute], button[data-q-ep-def-toggle], button[data-q-ep-def-role], button[data-q-ep-enable], button[data-q-sess-mute], button[data-q-sess-solo], button[data-q-open-loc], button[data-q-copy], button[data-q-vm-param], button[data-q-vm-ins], button[data-q-plugin-bypass], button[data-q-plugin-del], button[data-q-plugin-engine], button[data-q-plugin-gui], button[data-q-pl-ch], button[data-q-pl-flag], button[data-q-asio-toggle], input[type="range"]');
     if (qBtn) {
       ev.stopPropagation();
-      if (qBtn.dataset.qVmIns) {
+      if (qBtn.dataset.clearClip) {
+        state.clipLatches?.delete(qBtn.dataset.clearClip);
+        renderRoutingMap();
+        showToast('Cleared 0 dBFS clip latch.');
+      } else if (qBtn.dataset.qVmIns) {
         const val = Number(qBtn.dataset.val || 0);
         const idxs = qBtn.dataset.qVmIns.split(',').map(x => Number(x)).filter(x => Number.isFinite(x));
         for (const k of idxs) {
@@ -3571,20 +4128,54 @@
         if (pn) postCmd('updatePluginNode', { ...pn, bypassed: qBtn.dataset.cur !== '1', enabled: true });
       } else if (qBtn.dataset.qPluginDel) {
         postCmd('removePluginNode', { id: qBtn.dataset.qPluginDel });
-      } else if (qBtn.dataset.qExcl) postCmd('setExclusiveMode', { endpointId: qBtn.dataset.qExcl, allow: qBtn.dataset.cur !== '1' });
-      else if (qBtn.dataset.qExclPrio) postCmd('setExclusiveMode', { endpointId: qBtn.dataset.qExclPrio, priority: qBtn.dataset.cur !== '1' });
-      else if (qBtn.dataset.qSysfx) postCmd('setSysFxEnabled', { endpointId: qBtn.dataset.qSysfx, enabled: qBtn.dataset.cur === '1' });
-      else if (qBtn.dataset.qMicAgc) postCmd('setMicAgc', { endpointId: qBtn.dataset.qMicAgc, enabled: qBtn.dataset.cur !== '1' });
-      else if (qBtn.dataset.qMicLoud) postCmd('setMicLoudness', { endpointId: qBtn.dataset.qMicLoud, enabled: qBtn.dataset.cur !== '1' });
-      else if (qBtn.dataset.qRawEp) {
-        if (qBtn.dataset.flow === 'Capture') {
-          postCmd('bypassAllMicEffects', { endpointId: qBtn.dataset.qRawEp });
-        } else {
-          postCmd('setSysFxEnabled', { endpointId: qBtn.dataset.qRawEp, enabled: false });
-          postCmd('prepareExclusiveBypass', { endpointId: qBtn.dataset.qRawEp });
+      } else if (qBtn.dataset.qExcl) {
+        const epId = qBtn.dataset.qExcl;
+        const nextAllow = qBtn.dataset.cur !== '1';
+        const epObj = state.snapshot?.endpoints?.find(x => x.id === epId);
+        if (epObj) { epObj.allowExclusiveMode = nextAllow; renderRoutingMap(); }
+        postCmd('setExclusiveMode', { endpointId: epId, allow: nextAllow });
+      } else if (qBtn.dataset.qExclPrio) {
+        const epId = qBtn.dataset.qExclPrio;
+        const nextPrio = qBtn.dataset.cur !== '1';
+        const epObj = state.snapshot?.endpoints?.find(x => x.id === epId);
+        if (epObj) { epObj.exclusiveModePriority = nextPrio; renderRoutingMap(); }
+        postCmd('setExclusiveMode', { endpointId: epId, priority: nextPrio });
+      } else if (qBtn.dataset.qSysfx) {
+        const epId = qBtn.dataset.qSysfx;
+        const nextEnabled = qBtn.dataset.cur === '1';
+        const epObj = state.snapshot?.endpoints?.find(x => x.id === epId);
+        if (epObj) { epObj.disableSysFx = !nextEnabled; renderRoutingMap(); }
+        postCmd('setSysFxEnabled', { endpointId: epId, enabled: nextEnabled });
+      } else if (qBtn.dataset.qMicAgc) {
+        const epId = qBtn.dataset.qMicAgc;
+        const nextOn = qBtn.dataset.cur !== '1';
+        const epObj = state.snapshot?.endpoints?.find(x => x.id === epId);
+        if (epObj) { epObj.micAgcEnabled = nextOn; renderRoutingMap(); }
+        postCmd('setMicAgc', { endpointId: epId, enabled: nextOn });
+      } else if (qBtn.dataset.qMicLoud) {
+        const epId = qBtn.dataset.qMicLoud;
+        const nextOn = qBtn.dataset.cur !== '1';
+        const epObj = state.snapshot?.endpoints?.find(x => x.id === epId);
+        if (epObj) { epObj.micLoudnessEnabled = nextOn; renderRoutingMap(); }
+        postCmd('setMicLoudness', { endpointId: epId, enabled: nextOn });
+      } else if (qBtn.dataset.qRawEp) {
+        const epId = qBtn.dataset.qRawEp;
+        const enableRaw = qBtn.dataset.cur !== '1';
+        const isCap = qBtn.dataset.flow === 'Capture';
+        const epObj = state.snapshot?.endpoints?.find(x => x.id === epId);
+        if (epObj) {
+          epObj.disableSysFx = enableRaw;
+          if (enableRaw) { epObj.allowExclusiveMode = true; epObj.exclusiveModePriority = true; if (isCap) { if (epObj.micAgcEnabled === true) epObj.micAgcEnabled = false; if (epObj.micLoudnessEnabled === true) epObj.micLoudnessEnabled = false; } }
+          renderRoutingMap();
         }
+        postCmd('setRawEndpointMode', { endpointId: epId, enableRaw, isCapture: isCap });
+      } else if (qBtn.dataset.qEpMute) {
+        const epId = qBtn.dataset.qEpMute;
+        const nextMute = qBtn.dataset.cur !== '1';
+        const epObj = state.snapshot?.endpoints?.find(x => x.id === epId);
+        if (epObj?.volume) { epObj.volume.isMuted = nextMute; renderRoutingMap(); }
+        postCmd('setEndpointVolume', { endpointId: epId, mute: nextMute });
       }
-      else if (qBtn.dataset.qEpMute) postCmd('setEndpointVolume', { endpointId: qBtn.dataset.qEpMute, mute: qBtn.dataset.cur !== '1' });
       else if (qBtn.dataset.qEpDefToggle) {
         state.openDefMenuEpId = (state.openDefMenuEpId === qBtn.dataset.qEpDefToggle) ? null : qBtn.dataset.qEpDefToggle;
         renderRoutingMap();
@@ -3596,7 +4187,20 @@
       else if (qBtn.dataset.qEpEnable) postCmd('setEndpointEnabled', { endpointId: qBtn.dataset.qEpEnable, enabled: true });
       else if (qBtn.dataset.qSessMute) {
         const sess = state.snapshot?.sessions.find(x => x.key === qBtn.dataset.qSessMute);
-        if (sess) postCmd('setSessionAudio', { endpointId: sess.endpointId, pid: sess.processId, sessionInstanceId: sess.sessionInstanceIdentifier, mute: qBtn.dataset.cur !== '1' });
+        if (sess) {
+          const nextMute = qBtn.dataset.cur !== '1';
+          sess.isMuted = nextMute;
+          renderRoutingMap();
+          postCmd('setSessionAudio', { endpointId: sess.endpointId, pid: sess.processId, sessionInstanceId: sess.sessionInstanceIdentifier, mute: nextMute });
+        }
+      } else if (qBtn.dataset.qSessSolo) {
+        const sess = state.snapshot?.sessions.find(x => x.key === qBtn.dataset.qSessSolo);
+        if (sess) toggleSoloSession(sess);
+      } else if (qBtn.dataset.qOpenLoc) {
+        postCmd('openFileLocation', { path: qBtn.dataset.qOpenLoc });
+      } else if (qBtn.dataset.qCopy) {
+        const txt = qBtn.dataset.qCopy;
+        navigator.clipboard?.writeText(txt).then(() => showToast('Copied to clipboard.')).catch(() => {});
       } else if (qBtn.dataset.qVmParam) {
         postCmd('setVmParam', { paramName: qBtn.dataset.qVmParam, value: Number(qBtn.dataset.qVal) });
       }
@@ -3958,14 +4562,36 @@
             const epNode = epMap.get(x.endpointId);
             const gNode = s.graph.nodes.find(n => n.id === `app:${x.key}`);
             const effPeak = gNode?.peakLevel ?? x.peakLevel ?? 0;
+            const appDisp = x.friendlyAppName || x.processName;
+            const ico = x.iconDataUrl ? `<img class="app-stack-ico" src="${x.iconDataUrl}" alt="" style="vertical-align:middle;margin-right:5px" />` : '';
+            const badgeTxt = x.isMuted ? 'MUTED' : (gNode?.hasLiveAudio ? 'LIVE' : esc(x.state));
+            const badgeCls = x.isMuted ? 'warn' : (gNode?.hasLiveAudio ? 'capture' : (x.state === 'Active' ? 'render' : ''));
+            const pendingTag = x.routePendingRestart ? ' <span class="tag warn" data-tip="Per-app route changed — restart app to move stream">Restart</span>' : '';
+            const legacyTxt = x.loadedLegacyDlls?.length ? ` <span class="dim" data-tip="Loaded legacy DLLs in process (not necessarily active transport)">(+${esc(x.loadedLegacyDlls.join(', '))})</span>` : '';
+            const winSub = x.windowTitle && x.windowTitle !== appDisp ? `<div class="dim" style="font-size:10px;font-style:italic;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.windowTitle)}">${esc(x.windowTitle)}</div>` : '';
+            const flowEps = s.endpoints.filter(e => e.state === 'Active' && e.dataFlow === x.dataFlow);
+            const curRoute = x.dataFlow === 'Capture' ? (x.persistedInputEndpointId || '') : (x.persistedOutputEndpointId || '');
+            const routeSel = x.processId > 0
+              ? `<select class="ctrl-select tbl-route-sel" data-sess-route-pid="${x.processId}" data-sess-route-flow="${esc(x.dataFlow)}">
+                  <option value="" ${curRoute === '' ? 'selected' : ''}>System Default</option>
+                  ${flowEps.map(fe => `<option value="${esc(fe.id)}" ${curRoute === fe.id ? 'selected' : ''}>${esc(fe.friendlyName)}</option>`).join('')}
+                </select>`
+              : '';
+            const hasStereo = Array.isArray(x.channelPeaks) && x.channelPeaks.length >= 2;
+            const tblMeter = hasStereo
+              ? `<div class="tbl-stereo-meter">
+                  <div class="meter-bar stereo-lane"><div class="meter-fill" style="clip-path:inset(0 ${100 - peakToMeterPct(x.channelPeaks[0])}% 0 0)"></div></div>
+                  <div class="meter-bar stereo-lane"><div class="meter-fill" style="clip-path:inset(0 ${100 - peakToMeterPct(x.channelPeaks[1])}% 0 0)"></div></div>
+                </div>`
+              : `<div class="inline-meter"><div style="width:${peakToMeterPct(effPeak)}%"></div></div>`;
             const selCls = state.selectedRowKey === `Session:${x.key}` ? 'row-selected' : '';
             return `<tr class="clickable ${selCls}" data-sess="${esc(x.key)}">
               <td><span class="tag ${x.dataFlow === 'Render' ? 'render' : 'capture'}">${esc(x.dataFlow)}</span></td>
-              <td><strong>${esc(x.processName)}</strong><div class="mono dim">PID ${x.processId}${x.isSystemSounds ? ' · System' : ''}</div></td>
-              <td><span class="tag ${gNode?.hasLiveAudio ? 'capture' : (x.state === 'Active' ? 'render' : '')}">${gNode?.hasLiveAudio ? 'AUDIO' : esc(x.state)}</span></td>
-              <td class="mono">${esc(epNode?.friendlyName || x.endpointName)}</td>
-              <td class="mono dim">${esc((x.detectedAudioApis || []).join(', '))}</td>
-              <td class="mono">${Math.round(x.volumeScalar * 100)}%${x.isMuted ? ' MUTED' : ''}<div class="dim">${formatDbfs(effPeak)}</div><div class="inline-meter"><div style="width:${peakToMeterPct(effPeak)}%"></div></div></td>
+              <td>${ico}<strong>${esc(appDisp)}</strong><div class="mono dim">${esc(x.processName)} · PID ${x.processId}${x.isSystemSounds ? ' · System' : ''}</div>${winSub}</td>
+              <td><span class="tag ${badgeCls}">${badgeTxt}</span>${pendingTag}</td>
+              <td class="mono">${esc(epNode?.friendlyName || x.endpointName)}${routeSel}</td>
+              <td class="mono">${esc(x.activeApi || 'WASAPI')}${legacyTxt}</td>
+              <td class="mono">${Math.round(x.volumeScalar * 100)}% <span class="dim">${scalarToDbLabel(x.volumeScalar)}</span>${x.isMuted ? ' MUTED' : ''}<div class="dim">${formatDbfs(effPeak)}</div>${tblMeter}</td>
               <td>
                 <button class="mini-btn ${x.isMuted ? 'danger active' : ''}" data-sess-mute="${esc(x.key)}" data-cur-mute="${x.isMuted ? 1 : 0}">${x.isMuted ? 'Unmute' : 'Mute'}</button>
                 <button class="mini-btn" data-locate="app:${esc(x.key)}">Map</button>
@@ -4009,6 +4635,13 @@
         e.stopPropagation();
         const x = s.sessions.find(ss => ss.key === btn.dataset.sessMute);
         if (x) postCmd('setSessionAudio', { endpointId: x.endpointId, pid: x.processId, sessionInstanceId: x.sessionInstanceIdentifier, mute: btn.dataset.curMute !== '1' });
+      });
+    });
+    wrap.querySelectorAll('[data-sess-route-pid]').forEach(sel => {
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      sel.addEventListener('change', (e) => {
+        e.stopPropagation();
+        postCmd('setAppEndpoint', { pid: Number(sel.dataset.sessRoutePid), flow: sel.dataset.sessRouteFlow, endpointId: sel.value });
       });
     });
     wrap.querySelectorAll('[data-locate]').forEach(btn => {
@@ -5557,6 +6190,7 @@
     const inspKey = 'BulkConfig:multi';
 
     const epMap = new Map();
+    const sessMap = new Map();
     const vbConfigs = new Map();
     const expandedIds = [];
     for (const nid of state.selectedMultiIds) {
@@ -5565,6 +6199,8 @@
         for (const it of mapCard._groupedItems) expandedIds.push(it.id);
       } else if (mapCard?._groupedApps?.length) {
         for (const { node: an } of mapCard._groupedApps) expandedIds.push(an.id);
+      } else if (mapCard?._memberIds?.length) {
+        for (const mid of mapCard._memberIds) expandedIds.push(mid);
       } else {
         expandedIds.push(nid);
       }
@@ -5572,7 +6208,10 @@
     for (const nid of expandedIds) {
       const gn = state.snapshot.graph.nodes.find(x => x.id === nid);
       if (!gn) continue;
-      if (gn.refType === 'Endpoint') {
+      if (gn.refType === 'Session') {
+        const ss = state.snapshot.sessions.find(x => x.key === gn.refId);
+        if (ss) sessMap.set(ss.key, ss);
+      } else if (gn.refType === 'Endpoint') {
         const ep = state.snapshot.endpoints.find(e => e.id === gn.refId);
         if (ep) epMap.set(ep.id, ep);
       } else if (gn.refType === 'KernelDevice') {
@@ -5595,9 +6234,26 @@
       }
     }
     const eps = [...epMap.values()];
+    const selApps = [...sessMap.values()];
     for (const ep of eps) {
       if (ep.driverConfig?.supportsEdit) vbConfigs.set(`${ep.driverConfig.registrySubKey}|${ep.driverConfig.valuePrefix}_SR`, ep.driverConfig);
     }
+    const bulkAppsHtml = selApps.length > 0 ? `<div class="insp-group">
+      <div class="insp-group-title">Bulk App Session Actions (${selApps.length} selected)</div>
+      <div class="ctrl-block">
+        <div class="bulk-ep-list">
+          ${selApps.map(ss => `<div class="bulk-ep-chip">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(ss.friendlyAppName || ss.processName)}</span>
+            <span class="dim">${ss.isMuted ? 'MUTED' : `${Math.round(ss.volumeScalar * 100)}%`} · ${ss.dataFlow === 'Capture' ? 'IN' : 'OUT'}</span>
+          </div>`).join('')}
+        </div>
+        <div class="ctrl-btn-row" style="margin-top:6px;flex-wrap:wrap;gap:4px">
+          <button type="button" class="ctrl-btn danger" id="bulkAppsMuteBtn">Mute All</button>
+          <button type="button" class="ctrl-btn" id="bulkAppsUnmuteBtn">Unmute All</button>
+          <button type="button" class="ctrl-btn" id="bulkAppsResetRouteBtn">Reset Routes</button>
+        </div>
+      </div>
+    </div>` : '';
 
     // Compute intersection of sampleRate + bitsPerSample + isFloat across selected endpoints
     let commonPairs = [];
@@ -5613,10 +6269,12 @@
       }
     }
 
-    inspKicker.textContent = `BULK ENDPOINT CONFIGURATOR · ${eps.length} TARGETS`;
-    inspTitle.textContent = eps.length ? `Align ${eps.length} Endpoint${eps.length === 1 ? '' : 's'}` : 'Select Endpoints to Align';
-    inspBody.innerHTML = eps.length === 0
-      ? `<div class="insp-note">Hold <strong>Ctrl</strong> and click any Endpoints, KS nodes, Drivers, or Voicemeeter Buses on the Routing Map — or click <strong>Select Active</strong> in the bottom bar to align every active device at once.</div>`
+    inspKicker.textContent = `BULK CONFIGURATOR · ${eps.length} EP${selApps.length ? ` · ${selApps.length} APPS` : ''}`;
+    inspTitle.textContent = (eps.length || selApps.length)
+      ? `${eps.length ? `${eps.length} Endpoint${eps.length === 1 ? '' : 's'}` : ''}${eps.length && selApps.length ? ' + ' : ''}${selApps.length ? `${selApps.length} App${selApps.length === 1 ? '' : 's'}` : ''}`
+      : 'Select Nodes to Align';
+    inspBody.innerHTML = bulkAppsHtml + (eps.length === 0
+      ? (selApps.length ? '' : `<div class="insp-note">Hold <strong>Ctrl</strong> and click any Apps, Endpoints, KS nodes, Drivers, or Voicemeeter Buses on the Routing Map — or click <strong>Select Active</strong> in the bottom bar to align every active device at once.</div>`)
       : `<div class="insp-group">
           <div class="insp-group-title">Selected Endpoints (${eps.length})</div>
           <div class="ctrl-block">
@@ -5700,9 +6358,36 @@
             }).join('')}
             <div class="insp-note">Aligns VB-Audio's internal ring-buffer clock with your endpoints to prevent drift/crackling (requires Admin + engine restart).</div>
           </div>
-        </div>` : ''}`;
+        </div>` : ''}`);
     restoreInspectorScroll(inspKey);
     bindDriverConfigControls();
+    document.getElementById('bulkAppsMuteBtn')?.addEventListener('click', () => {
+      for (const ss of selApps) {
+        ss.isMuted = true;
+        postCmd('setSessionAudio', { endpointId: ss.endpointId, pid: ss.processId, sessionInstanceId: ss.sessionInstanceIdentifier, mute: true });
+      }
+      renderRoutingMap();
+      inspectBulkConfig();
+    });
+    document.getElementById('bulkAppsUnmuteBtn')?.addEventListener('click', () => {
+      for (const ss of selApps) {
+        ss.isMuted = false;
+        postCmd('setSessionAudio', { endpointId: ss.endpointId, pid: ss.processId, sessionInstanceId: ss.sessionInstanceIdentifier, mute: false });
+      }
+      renderRoutingMap();
+      inspectBulkConfig();
+    });
+    document.getElementById('bulkAppsResetRouteBtn')?.addEventListener('click', () => {
+      const pids = new Set();
+      for (const ss of selApps) {
+        if (ss.processId > 0) pids.add(`${ss.processId}|${ss.dataFlow}`);
+      }
+      for (const pair of pids) {
+        const [p, f] = pair.split('|');
+        postCmd('setAppEndpoint', { pid: Number(p), flow: f, endpointId: '' });
+      }
+      showToast(`Reset routes to System Default for ${pids.size} app flow(s).`);
+    });
     document.getElementById('bulkClearBtn')?.addEventListener('click', () => {
       state.selectedMultiIds.clear();
       updateMultiSelectBar();
@@ -5935,6 +6620,33 @@
             <div class="insp-note">Proprietary DSP inside closed-source <code>.sys</code> drivers / BT firmware has no Windows bypass API.</div>
           </div>
         </div>`;
+
+        if (ep.dataFlow === 'Capture') {
+          const renderTargets = (state.snapshot.endpoints || []).filter(e => e.dataFlow === 'Render' && e.state === 'Active');
+          const curListenTgt = ep.listenTargetEndpointId || '';
+          html += `<div class="insp-group">
+            <div class="insp-group-title" data-tip="Same as Windows Sound Control Panel → Recording → Properties → Listen tab. Routes this microphone directly to any speaker or headphone.">Listen to This Device (Line-In / Sidetone)</div>
+            <div class="ctrl-block">
+              <div class="ctrl-row" style="justify-content:space-between">
+                <label style="flex:1">Listen to this device</label>
+                <button type="button" class="ctrl-btn ${ep.listenEnabled ? 'active' : ''}" id="epListenToggleBtn">${ep.listenEnabled ? 'Enabled (ON)' : 'Disabled (OFF)'}</button>
+              </div>
+              <div class="ctrl-row" style="margin-top:5px">
+                <label style="min-width:96px">Playback through</label>
+                <select class="ctrl-select" id="epListenTargetSel">
+                  <option value="" ${curListenTgt === '' ? 'selected' : ''}>Default Playback Device</option>
+                  ${renderTargets.map(r => `<option value="${esc(r.id)}" ${curListenTgt.toLowerCase() === r.id.toLowerCase() ? 'selected' : ''}>${esc(r.friendlyName)}</option>`).join('')}
+                </select>
+                <button type="button" class="ctrl-btn" id="epListenApplyBtn">Apply</button>
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;margin-top:5px;font-size:11px;color:var(--text-dim);cursor:pointer">
+                <input type="checkbox" id="epListenBatChk" ${ep.listenOnBattery !== false ? 'checked' : ''} />
+                <span>Continue running when on battery power</span>
+              </label>
+              <div class="insp-note">Changes Windows' native <code>Listen</code> setting directly (PKEY <code>{24DBB0FC-...},0/1/2</code>) and draws the live <strong>Listen →</strong> wire on the map.</div>
+            </div>
+          </div>`;
+        }
       }
 
       html += kvGroup('Identity & Roles', [
@@ -6173,8 +6885,8 @@
         postCmd('bypassAllMicEffects', { endpointId: ep.id });
       });
       document.getElementById('epRawOutAllBtn')?.addEventListener('click', () => {
-        postCmd('setSysFxEnabled', { endpointId: ep.id, enabled: false });
-        postCmd('prepareExclusiveBypass', { endpointId: ep.id });
+        const isRawOn = ep.disableSysFx === true && ep.allowExclusiveMode && ep.exclusiveModePriority;
+        postCmd('setRawEndpointMode', { endpointId: ep.id, enableRaw: !isRawOn, isCapture: false });
       });
       document.getElementById('fxCardApoBtn')?.addEventListener('click', () => {
         postCmd('setSysFxEnabled', { endpointId: ep.id, enabled: ep.disableSysFx === true });
@@ -6202,6 +6914,27 @@
       document.getElementById('epMicLoudBtn')?.addEventListener('click', () => {
         postCmd('setMicLoudness', { endpointId: ep.id, enabled: !ep.micLoudnessEnabled });
       });
+      document.getElementById('epListenToggleBtn')?.addEventListener('click', () => {
+        const nextEn = !ep.listenEnabled;
+        ep.listenEnabled = nextEn;
+        postCmd('setMicListen', {
+          endpointId: ep.id,
+          enabled: nextEn,
+          targetEndpointId: document.getElementById('epListenTargetSel')?.value ?? (ep.listenTargetEndpointId || ''),
+          onBattery: document.getElementById('epListenBatChk')?.checked ?? true
+        });
+      });
+      document.getElementById('epListenApplyBtn')?.addEventListener('click', () => {
+        const tgt = document.getElementById('epListenTargetSel')?.value ?? '';
+        const bat = document.getElementById('epListenBatChk')?.checked ?? true;
+        ep.listenTargetEndpointId = tgt;
+        ep.listenOnBattery = bat;
+        postCmd('setMicListen', { endpointId: ep.id, targetEndpointId: tgt, onBattery: bat });
+      });
+      document.getElementById('epListenBatChk')?.addEventListener('change', (ev) => {
+        ep.listenOnBattery = ev.target.checked;
+        postCmd('setMicListen', { endpointId: ep.id, onBattery: ev.target.checked });
+      });
     }
     else if (refType === 'Session') {
       const s = state.snapshot.sessions.find(x => x.key === refId);
@@ -6209,33 +6942,44 @@
       const gSess = state.snapshot.graph.nodes.find(n => n.id === `app:${s.key}`);
       const effPeak = gSess?.peakLevel ?? s.peakLevel ?? 0;
       const peakDesc = gSess?.metrics?.Peak || formatDbfs(effPeak);
-      inspKicker.textContent = `AUDIO SESSION · ${s.dataFlow.toUpperCase()}`;
-      inspTitle.textContent = s.processName;
+      const appDisp = s.friendlyAppName || s.processName;
+      const isSolo = state.soloSessionBackup?.soloKey === s.key;
+      const curBal = getSessionBalanceFromChannels(s.channelVolumes);
+      const balLbl = curBal === 0 ? 'Center' : (curBal < 0 ? `L ${Math.abs(curBal)}%` : `R ${curBal}%`);
+      const isDuckOut = state.duckOptOutPids.has(s.processId);
+      inspKicker.textContent = `AUDIO SESSION · ${s.dataFlow.toUpperCase()}${s.routePendingRestart ? ' · RESTART PENDING' : ''}`;
+      inspTitle.textContent = appDisp;
       const volPct = Math.round(s.volumeScalar * 100);
+      const volDb = scalarToDbLabel(s.volumeScalar);
       const outEps = state.snapshot.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Render');
       const inEps = state.snapshot.endpoints.filter(e => e.state === 'Active' && e.dataFlow === 'Capture');
       const curOut = s.persistedOutputEndpointId || '';
       const curIn = s.persistedInputEndpointId || '';
       inspBody.innerHTML =
         `<div class="insp-action-bar">
-          <button class="ctrl-btn" id="sessLocateBtn">Show on Routing Map</button>
+          <button class="ctrl-btn" id="sessLocateBtn">Show on Map</button>
           <button class="ctrl-btn" id="sessOpenEpBtn">Inspect Endpoint</button>
+          ${s.exePath ? `<button class="ctrl-btn" id="sessOpenFolderBtn">Folder</button>` : ''}
         </div>` +
+        (s.routePendingRestart ? `<div class="insp-note" style="margin-bottom:8px">Per-app route changed in Windows policy, but this stream is still open on <strong>${esc(s.endpointName)}</strong>. Restart <strong>${esc(appDisp)}</strong> to move it.</div>` : '') +
         `<div class="insp-group">
           <div class="insp-group-title" data-tip="Adjust per-application volume & mute inside Windows Volume Mixer (ISimpleAudioVolume).">Live Application Session Controls</div>
           <div class="ctrl-block">
             <div class="ctrl-row">
-              <label data-tip="Per-app mixer volume scalar relative to the endpoint master volume.">Session Volume (<span id="sessVolVal">${volPct}%</span>)</label>
+              <label data-tip="Per-app mixer volume scalar relative to the endpoint master volume.">Session Volume (<span id="sessVolVal">${volPct}% · ${volDb}</span>)</label>
             </div>
             <div class="ctrl-row">
               <input type="range" class="ctrl-slider" id="sessVolSlider" min="0" max="100" value="${volPct}" />
               <button class="ctrl-btn ${s.isMuted ? 'danger active' : ''}" id="sessMuteBtn" data-tip="Mute or unmute this application's audio session only.">${s.isMuted ? 'Unmute' : 'Mute'}</button>
+              ${s.processId > 0 ? `<button class="ctrl-btn ${isSolo ? 'solo-on' : ''}" id="sessSoloBtn" data-tip="${isSolo ? 'Turn Solo OFF and restore previous mute states' : 'Solo: mute all other active apps of this flow'}">${isSolo ? 'Solo ON' : 'Solo'}</button>` : ''}
             </div>
           </div>
         </div>` +
         (s.processId > 0 ? (() => {
           const effOutEp = outEps.find(e => e.id === curOut) || outEps.find(e => e.isDefaultConsole) || outEps[0];
           const effInEp = inEps.find(e => e.id === curIn) || inEps.find(e => e.isDefaultConsole) || inEps[0];
+          const outRawOn = effOutEp && effOutEp.disableSysFx === true && effOutEp.allowExclusiveMode && effOutEp.exclusiveModePriority;
+          const inRawOn = effInEp && effInEp.disableSysFx === true && effInEp.allowExclusiveMode && effInEp.exclusiveModePriority && effInEp.micAgcEnabled !== true && effInEp.micLoudnessEnabled !== true;
           const I_APO = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.8l1.6 3.7 3.7 1.6-3.7 1.6L8 12.4l-1.6-3.7L2.7 7.1l3.7-1.6z"/></svg>`;
           const I_VC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.6" y="1.8" width="4.8" height="7.6" rx="2.4"/><path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v2.2"/></svg>`;
           const I_AGC = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 11.5a5.8 5.8 0 1 1 11 0"/><path d="M8 10.5l3.5-4.3"/></svg>`;
@@ -6244,18 +6988,18 @@
           const I_BOLT = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 1.5L3 9h4.8L7 14.5 13 7H8.2z"/></svg>`;
           const I_SHIELD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.6l5.4 2.2v3.7c0 3.4-2.3 5.8-5.4 6.9-3.1-1.1-5.4-3.5-5.4-6.9V3.8z"/></svg>`;
           const outFxBar = effOutEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:0;margin-top:2px">
-            <button type="button" class="fx-chip ${effOutEp.disableSysFx !== true ? 'on-amber' : ''}" data-s-fx="sysfx" data-ep="${esc(effOutEp.id)}" data-cur="${effOutEp.disableSysFx === true ? 1 : 0}" data-tip="Output APO/SysFx">${I_APO}APO</button>
+            <button type="button" class="fx-chip ${effOutEp.disableSysFx !== true ? 'on-amber' : ''}" data-s-fx="sysfx" data-ep="${esc(effOutEp.id)}" data-cur="${effOutEp.disableSysFx === true ? 1 : 0}" data-tip="Output APO/SysFx (${curOut ? 'override device' : 'global default'})">${I_APO}APO</button>
             <button type="button" class="fx-chip ${effOutEp.allowExclusiveMode ? 'on-cyan' : ''}" data-s-fx="exclA" data-ep="${esc(effOutEp.id)}" data-cur="${effOutEp.allowExclusiveMode ? 1 : 0}" data-tip="Output Allow Exclusive (Ex.A)">${I_LOCK}Ex.A</button>
             <button type="button" class="fx-chip ${effOutEp.exclusiveModePriority ? 'on-violet' : ''}" data-s-fx="exclP" data-ep="${esc(effOutEp.id)}" data-cur="${effOutEp.exclusiveModePriority ? 1 : 0}" data-tip="Output Exclusive Priority (Ex.P)">${I_BOLT}Ex.P</button>
-            <button type="button" class="fx-chip raw-all" data-s-fx="rawOut" data-ep="${esc(effOutEp.id)}" data-tip="Bypass ALL Output effects on '${esc(effOutEp.friendlyName)}'">${I_SHIELD}Raw</button>
+            <button type="button" class="fx-chip raw-all ${outRawOn ? 'raw-active' : ''}" data-s-fx="rawOut" data-ep="${esc(effOutEp.id)}" data-cur="${outRawOn ? 1 : 0}" data-tip="${outRawOn ? 'Raw Mode ON — click to restore APO' : `Enable Raw Mode on '${esc(effOutEp.friendlyName)}'`}">${I_SHIELD}${outRawOn ? 'Raw ON' : 'Raw'}</button>
           </div>` : '';
           const inFxBar = effInEp ? `<div class="node-fx-bar" style="border-top:none;padding-top:0;margin-top:2px">
-            <button type="button" class="fx-chip ${effInEp.disableSysFx !== true ? 'on-amber' : ''}" data-s-fx="sysfx" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}" data-tip="Mic APO/SysFx">${I_APO}APO</button>
+            <button type="button" class="fx-chip ${effInEp.disableSysFx !== true ? 'on-amber' : ''}" data-s-fx="sysfx" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}" data-tip="Mic APO/SysFx (${curIn ? 'override device' : 'global default'})">${I_APO}APO</button>
             <button type="button" class="fx-chip ${effInEp.hasVoiceClarityApo && effInEp.disableSysFx !== true ? 'on-amber' : ''}" ${effInEp.hasVoiceClarityApo ? `data-s-fx="sysfx" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.disableSysFx === true ? 1 : 0}"` : 'disabled'} data-tip="Voice Clarity">${I_VC}VC</button>
             <button type="button" class="fx-chip ${effInEp.micAgcEnabled === true ? 'on-amber' : ''}" ${effInEp.micAgcEnabled !== undefined && effInEp.micAgcEnabled !== null ? `data-s-fx="agc" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.micAgcEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW AGC">${I_AGC}AGC</button>
             <button type="button" class="fx-chip ${effInEp.micLoudnessEnabled === true ? 'on-amber' : ''}" ${effInEp.micLoudnessEnabled !== undefined && effInEp.micLoudnessEnabled !== null ? `data-s-fx="loud" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.micLoudnessEnabled ? 1 : 0}"` : 'disabled'} data-tip="HW Loudness">${I_LOUD}Loud</button>
             <button type="button" class="fx-chip ${effInEp.allowExclusiveMode ? 'on-cyan' : ''}" data-s-fx="exclA" data-ep="${esc(effInEp.id)}" data-cur="${effInEp.allowExclusiveMode ? 1 : 0}" data-tip="Mic Exclusive Allowed">${I_LOCK}Ex.A</button>
-            <button type="button" class="fx-chip raw-all" data-s-fx="rawIn" data-ep="${esc(effInEp.id)}" data-tip="Bypass ALL Mic effects on '${esc(effInEp.friendlyName)}'">${I_SHIELD}Raw</button>
+            <button type="button" class="fx-chip raw-all ${inRawOn ? 'raw-active' : ''}" data-s-fx="rawIn" data-ep="${esc(effInEp.id)}" data-cur="${inRawOn ? 1 : 0}" data-tip="${inRawOn ? 'Raw Mic ON — click to restore APO' : `Enable Raw Mic Mode on '${esc(effInEp.friendlyName)}'`}">${I_SHIELD}${inRawOn ? 'Raw ON' : 'Raw'}</button>
           </div>` : '';
           return `<div class="insp-group">
             <div class="insp-group-title" data-tip="Per-app Windows Output & Input endpoint override via IAudioPolicyConfigFactory (same API as Windows 11 Volume Mixer).">Per-App Output &amp; Input Routing + Bypass</div>
@@ -6269,6 +7013,7 @@
                 <button type="button" class="ctrl-btn" id="sessOutResetBtn" title="Reset Output to System Default">↺</button>
               </div>
               ${outFxBar}
+              ${!curOut ? `<div class="app-scope-hint">Using System Default — Output FX chips affect all default-device apps globally.</div>` : ''}
               <div class="ctrl-row" style="margin-top:4px">
                 <label style="min-width:44px">Input</label>
                 <select class="ctrl-select" id="sessInSelect">
@@ -6278,30 +7023,52 @@
                 <button type="button" class="ctrl-btn" id="sessInResetBtn" title="Reset Input to System Default">↺</button>
               </div>
               ${inFxBar}
-              <div class="insp-note">Changes apply immediately for most Windows apps (saved permanently in Windows policy).</div>
-              ${s.processId > 0 ? `
+              ${!curIn ? `<div class="app-scope-hint">Using System Default — Mic FX chips affect all default-mic apps globally.</div>` : ''}
+              <div class="ctrl-row" style="margin-top:6px">
+                <label data-tip="Per-app stereo L/R balance via IChannelAudioVolume (double-click to center).">Balance (<span id="sessBalVal">${balLbl}</span>)</label>
+                <input type="range" class="ctrl-slider" id="sessBalSlider" min="-100" max="100" step="5" value="${curBal}" title="Double-click to reset to Center" />
+              </div>
+              ${Array.isArray(s.channelVolumes) && s.channelVolumes.length > 2 ? (() => {
+                const chNames = ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'];
+                return `<details class="opp-override-det" open style="margin-top:5px"><summary>Per-Channel Levels (${s.channelVolumes.length}ch)</summary>
+                  <div class="sess-ch-grid">${s.channelVolumes.map((cv, ci) => {
+                    const pct = Math.round(cv * 100);
+                    const lbl = chNames[ci] || `C${ci + 1}`;
+                    return `<div class="sess-ch-row">
+                      <span class="ch-lbl">${lbl}</span>
+                      <input type="range" class="ctrl-slider" data-sess-ch="${ci}" min="0" max="100" value="${pct}" style="flex:1" />
+                      <span class="ch-val" data-sess-ch-val="${ci}">${pct}%</span>
+                    </div>`;
+                  }).join('')}</div>
+                </details>`;
+              })() : ''}
               <div class="ctrl-row" style="margin-top:4px">
-                <label data-tip="Per-app stereo L/R balance via IChannelAudioVolume.">L/R Balance</label>
-                <input type="range" class="ctrl-slider" id="sessBalSlider" min="-100" max="100" step="5" value="0" />
-                <button type="button" class="mini-btn" id="sessDuckOptOutBtn" data-tip="Opt this app OUT of Windows Communications Ducking (SetDuckingPreference).">Duck Opt-Out</button>
-              </div>` : ''}
+                <label data-tip="SetDuckingPreference on IAudioSessionControl2 (Windows provides no getter, so both actions are explicit).">Comms Ducking</label>
+                <button type="button" class="mini-btn ${isDuckOut ? 'active' : ''}" id="sessDuckOptOutBtn" data-opt="1">Opt Out</button>
+                <button type="button" class="mini-btn" id="sessDuckFollowBtn" data-opt="0">Follow OS</button>
+              </div>
             </div>
           </div>`;
         })() : '') +
         kvGroup('Application Process', [
+          ['Friendly Name', appDisp],
+          ['Window Title', s.windowTitle || ''],
           ['Process Name', s.processName],
           ['PID', String(s.processId)],
           ['Executable', s.exePath],
           ['State', s.state],
           ['System Sounds', s.isSystemSounds ? 'Yes' : 'No'],
-          ['Target Endpoint', s.endpointName]
+          ['Target Endpoint', s.endpointName],
+          ['Route Pending', s.routePendingRestart ? 'Yes (restart app)' : 'No']
         ]) +
         kvGroup('Session Audio & Volume', [
-          ['Volume', `${volPct}%`],
+          ['Volume', `${volPct}% (${volDb})`],
           ['Muted', s.isMuted ? 'YES' : 'No'],
           ['Channel Volumes', s.channelVolumes?.map(v => `${Math.round(v * 100)}%`).join(', ')],
+          ['Channel Peaks', s.channelPeaks?.map(v => formatDbfs(v)).join(' / ')],
           ['Live Peak', peakDesc],
-          ['Detected APIs', s.detectedAudioApis?.join(', ')],
+          ['Active Transport', s.activeApi || 'WASAPI'],
+          ['Loaded Legacy DLLs', s.loadedLegacyDlls?.join(', ') || 'None'],
           ['Session ID', s.sessionIdentifier]
         ]) +
         kvGroup('Loaded Audio Modules in Process', s.loadedAudioModules?.map((m, i) => [`Module #${i + 1}`, m]) || []);
@@ -6309,10 +7076,13 @@
 
       document.getElementById('sessLocateBtn')?.addEventListener('click', () => locateOnMap(`app:${s.key}`));
       document.getElementById('sessOpenEpBtn')?.addEventListener('click', () => inspectReference('Endpoint', s.endpointId));
+      document.getElementById('sessOpenFolderBtn')?.addEventListener('click', () => postCmd('openFileLocation', { path: s.exePath }));
+      document.getElementById('sessSoloBtn')?.addEventListener('click', () => { toggleSoloSession(s); inspectReference('Session', s.key); });
       const ssl = document.getElementById('sessVolSlider');
       if (ssl) {
         ssl.addEventListener('input', () => {
-          document.getElementById('sessVolVal').textContent = `${ssl.value}%`;
+          const v = Number(ssl.value);
+          document.getElementById('sessVolVal').textContent = `${v}% · ${scalarToDbLabel(v / 100)}`;
         });
         ssl.addEventListener('change', () => {
           postCmd('setSessionAudio', { endpointId: s.endpointId, pid: s.processId, sessionInstanceId: s.sessionInstanceIdentifier, volume: Number(ssl.value) / 100 });
@@ -6330,14 +7100,46 @@
       document.getElementById('sessOutResetBtn')?.addEventListener('click', () => {
         postCmd('setAppEndpoint', { pid: s.processId, flow: 'Render', endpointId: '' });
       });
-      document.getElementById('sessBalSlider')?.addEventListener('change', (ev) => {
-        const b = Number(ev.target.value) / 100;
+      const bsl = document.getElementById('sessBalSlider');
+      const applyBal = (val) => {
+        const b = Number(val) / 100;
         const left = b > 0 ? (1 - b) : 1;
         const right = b < 0 ? (1 + b) : 1;
+        const lbl = document.getElementById('sessBalVal');
+        if (lbl) lbl.textContent = val === 0 ? 'Center' : (val < 0 ? `L ${Math.abs(val)}%` : `R ${val}%`);
         postCmd('setSessionChannelBalance', { endpointId: s.endpointId, pid: s.processId, sessionInstanceId: s.sessionInstanceIdentifier, left, right });
+      };
+      bsl?.addEventListener('input', () => {
+        const val = Number(bsl.value);
+        const lbl = document.getElementById('sessBalVal');
+        if (lbl) lbl.textContent = val === 0 ? 'Center' : (val < 0 ? `L ${Math.abs(val)}%` : `R ${val}%`);
+      });
+      bsl?.addEventListener('change', () => applyBal(Number(bsl.value)));
+      bsl?.addEventListener('dblclick', () => { bsl.value = '0'; applyBal(0); });
+      inspBody.querySelectorAll('input[data-sess-ch]').forEach(sl => {
+        sl.addEventListener('input', () => {
+          const vl = inspBody.querySelector(`[data-sess-ch-val="${sl.dataset.sessCh}"]`);
+          if (vl) vl.textContent = `${sl.value}%`;
+        });
+        sl.addEventListener('change', () => {
+          postCmd('setSessionChannelVolume', {
+            endpointId: s.endpointId,
+            pid: s.processId,
+            sessionInstanceId: s.sessionInstanceIdentifier,
+            channelIndex: Number(sl.dataset.sessCh),
+            volume: Number(sl.value) / 100
+          });
+        });
       });
       document.getElementById('sessDuckOptOutBtn')?.addEventListener('click', () => {
+        state.duckOptOutPids.add(s.processId);
         postCmd('setSessionDuckingOptOut', { endpointId: s.endpointId, pid: s.processId, sessionInstanceId: s.sessionInstanceIdentifier, optOut: true });
+        inspectReference('Session', s.key);
+      });
+      document.getElementById('sessDuckFollowBtn')?.addEventListener('click', () => {
+        state.duckOptOutPids.delete(s.processId);
+        postCmd('setSessionDuckingOptOut', { endpointId: s.endpointId, pid: s.processId, sessionInstanceId: s.sessionInstanceIdentifier, optOut: false });
+        inspectReference('Session', s.key);
       });
       document.getElementById('sessInResetBtn')?.addEventListener('click', () => {
         postCmd('setAppEndpoint', { pid: s.processId, flow: 'Capture', endpointId: '' });
@@ -6352,10 +7154,9 @@
           else if (act === 'agc') postCmd('setMicAgc', { endpointId: epId, enabled: btn.dataset.cur !== '1' });
           else if (act === 'loud') postCmd('setMicLoudness', { endpointId: epId, enabled: btn.dataset.cur !== '1' });
           else if (act === 'rawOut') {
-            postCmd('setSysFxEnabled', { endpointId: epId, enabled: false });
-            postCmd('prepareExclusiveBypass', { endpointId: epId });
+            postCmd('setRawEndpointMode', { endpointId: epId, enableRaw: btn.dataset.cur !== '1', isCapture: false });
           } else if (act === 'rawIn') {
-            postCmd('bypassAllMicEffects', { endpointId: epId });
+            postCmd('setRawEndpointMode', { endpointId: epId, enableRaw: btn.dataset.cur !== '1', isCapture: true });
           }
         });
       });
@@ -6412,6 +7213,46 @@
       const targetEp = state.snapshot.endpoints.find(e => e.id === bus.targetEndpointId);
       const targetKd = state.snapshot.kernelDevices.find(k => k.instanceId === bus.targetKernelDeviceId);
       const vmGraphNode = state.snapshot.graph?.nodes?.find(x => x.id === `vm:${router.processId}:${bus.busId}`);
+      const feedingEps = feeding.map(st => state.snapshot.endpoints.find(e => e.id === st.sourceEndpointId)).filter(Boolean);
+      const alignIds = [...new Set([...(targetEp ? [targetEp.id] : []), ...feedingEps.map(e => e.id)])];
+      const tgtFmt = targetEp?.deviceFormat || targetEp?.mixFormat;
+      const busSr = Number(bus.sampleRate || tgtFmt?.sampleRate || 0);
+      const srOptions = [...new Set([44100, 48000, 88200, 96000, ...(targetEp?.supportedFormats || []).map(f => Number(f.sampleRate)).filter(Boolean)])].sort((a, b) => a - b);
+      const stripSrRows = feedingEps.map(ep => {
+        const srf = ep.deviceFormat?.sampleRate || ep.mixFormat?.sampleRate || 0;
+        const mism = busSr > 0 && srf > 0 && srf !== busSr;
+        return `<div class="kv-row" style="padding:2px 0"><span class="kv-k" style="font-size:10px">${esc(ep.friendlyName.replace(' (VB-Audio Voicemeeter VAIO)', ''))}</span><span class="kv-v mono" style="font-size:10px;color:${mism ? 'var(--warn)' : 'var(--capture)'}">${srf ? `${srf} Hz${mism ? ' ⚠' : ' ✓'}` : '—'}</span></div>`;
+      }).join('');
+      const srPanelHtml = `<div class="insp-group">
+        <div class="insp-group-title" data-tip="Voicemeeter physical buses (A1–A5) follow their target Windows device's sample rate (or Voicemeeter's Preferred SR). Align all inputs & target to match for zero resampling.">Sample Rate &amp; Clock Sync</div>
+        <div class="ctrl-block">
+          <div class="ctrl-row" style="justify-content:space-between">
+            <span style="font-size:11px;color:var(--text-dim)">Bus ${esc(bus.busId)} Current</span>
+            <span class="mono" style="font-weight:700;color:var(--render)">${busSr ? `${busSr} Hz` : 'Stopped / Unknown'}</span>
+          </div>
+          ${stripSrRows}
+          ${targetEp ? `<div class="ctrl-row" style="margin-top:6px">
+            <label style="min-width:68px">Target SR</label>
+            <select class="ctrl-select" id="vmTargetSrSel">
+              ${srOptions.map(sr => `<option value="${sr}" ${(tgtFmt?.sampleRate === sr) ? 'selected' : ''}>${sr} Hz</option>`).join('')}
+            </select>
+            <button type="button" class="ctrl-btn" id="vmApplyTargetSrBtn">Apply</button>
+          </div>` : ''}
+          <div class="ctrl-row" style="margin-top:5px">
+            <label style="min-width:68px" data-tip="Sets Voicemeeter's Preferred Main Sample Rate (Option.sr) and restarts engine.">VM Main SR</label>
+            <div style="display:flex;gap:4px;flex-wrap:wrap">
+              <button type="button" class="mini-btn ${busSr === 44100 ? 'active' : ''}" data-vm-sr="44100">44.1 kHz</button>
+              <button type="button" class="mini-btn ${busSr === 48000 ? 'active' : ''}" data-vm-sr="48000">48 kHz</button>
+              <button type="button" class="mini-btn ${busSr === 96000 ? 'active' : ''}" data-vm-sr="96000">96 kHz</button>
+            </div>
+          </div>
+          ${alignIds.length > 0 ? `<div class="ctrl-row" style="margin-top:6px;flex-wrap:wrap;gap:4px">
+            <button type="button" class="ctrl-btn" id="vmAlign441Btn" style="flex:1" data-tip="Set Target + all ${feedingEps.length} feeding input strip(s) to 44100 Hz together (zero resampling).">Align All → 44.1k</button>
+            <button type="button" class="ctrl-btn" id="vmAlign48Btn" style="flex:1" data-tip="Set Target + all ${feedingEps.length} feeding input strip(s) to 48000 Hz together (best for Bluetooth A2DP / HDMI).">Align All → 48k</button>
+          </div>` : ''}
+          <div class="insp-note" style="margin-top:4px">Tip: Bluetooth headphones often stay at 48 kHz — use <strong>Align All → 48k</strong> to lock every Voicemeeter input strip to match Bus ${esc(bus.busId)}.</div>
+        </div>
+      </div>`;
       inspBody.innerHTML =
         `<div class="insp-action-bar">
           <button class="ctrl-btn" id="vmLocateBtn">Show on Map</button>
@@ -6419,6 +7260,7 @@
           ${targetKd ? `<button class="ctrl-btn" id="vmOpenKdBtn">Inspect Driver</button>` : ''}
         </div>` +
         renderHealthSection(vmGraphNode?.healthIssues, vmGraphNode?.healthLevel) +
+        srPanelHtml +
         `<div class="insp-group">
           <div class="insp-group-title" data-tip="Control Voicemeeter DSP Bus gain, mute, and input strip routing live via VoicemeeterRemote64.dll.">Live Voicemeeter DSP Bus Console</div>
           <div class="vm-console">
@@ -6485,6 +7327,30 @@
       document.getElementById('vmLocateBtn')?.addEventListener('click', () => locateOnMap(`vm:${router.processId}:${bus.busId}`));
       document.getElementById('vmOpenEpBtn')?.addEventListener('click', () => { if (targetEp) inspectReference('Endpoint', targetEp.id); });
       document.getElementById('vmOpenKdBtn')?.addEventListener('click', () => { if (targetKd) inspectReference('KernelDevice', targetKd.instanceId); });
+      document.getElementById('vmApplyTargetSrBtn')?.addEventListener('click', () => {
+        if (!targetEp) return;
+        const sr = Number(document.getElementById('vmTargetSrSel')?.value || 48000);
+        const bits = tgtFmt?.bitsPerSample || 24;
+        const ch = tgtFmt?.channels || 2;
+        const isFloat = !!tgtFmt?.isFloat;
+        postCmd('setEndpointFormat', { endpointId: targetEp.id, sampleRate: sr, bitsPerSample: bits, channels: ch, isFloat });
+      });
+      inspBody.querySelectorAll('[data-vm-sr]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const sr = Number(btn.dataset.vmSr);
+          postCmd('setVmParam', { paramName: 'Option.sr', value: sr });
+          setTimeout(() => postCmd('setVmParam', { paramName: 'Command.Restart', value: 1 }), 200);
+          showToast(`Voicemeeter Preferred SR → ${sr} Hz (restarting engine).`);
+        });
+      });
+      document.getElementById('vmAlign441Btn')?.addEventListener('click', () => {
+        postCmd('bulkConfigureEndpoints', { endpointIds: alignIds, sampleRate: 44100 });
+        showToast(`Aligning ${alignIds.length} endpoint(s) → 44100 Hz...`);
+      });
+      document.getElementById('vmAlign48Btn')?.addEventListener('click', () => {
+        postCmd('bulkConfigureEndpoints', { endpointIds: alignIds, sampleRate: 48000 });
+        showToast(`Aligning ${alignIds.length} endpoint(s) → 48000 Hz...`);
+      });
 
       const bsl = document.getElementById('vmBusGainSlider');
       if (bsl) {

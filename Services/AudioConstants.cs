@@ -37,6 +37,9 @@ internal static class AudioConstants
     public static readonly PropertyKey PKEY_AudioEngine_OEMFormat = new(new("E4870E26-3CC5-4CD2-BA46-CA0A9A70ED04"), 3);
     public static readonly PropertyKey PKEY_AudioEndpoint_AllowExclusiveMode = new(new("B3F8FA53-0004-438E-9003-51A46E139BFC"), 3);
     public static readonly PropertyKey PKEY_AudioEndpoint_ExclusiveModePriority = new(new("B3F8FA53-0004-438E-9003-51A46E139BFC"), 4);
+    public static readonly PropertyKey PKEY_AudioEndpoint_ListenTarget = new(new("24DBB0FC-9311-4B3D-9CF0-18FF155639D4"), 0);
+    public static readonly PropertyKey PKEY_AudioEndpoint_ListenEnabled = new(new("24DBB0FC-9311-4B3D-9CF0-18FF155639D4"), 1);
+    public static readonly PropertyKey PKEY_AudioEndpoint_ListenOnBattery = new(new("24DBB0FC-9311-4B3D-9CF0-18FF155639D4"), 2);
 
     public static string DecodeFormFactor(uint value) => value switch
     {

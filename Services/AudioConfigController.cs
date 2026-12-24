@@ -76,6 +76,75 @@ internal sealed class AudioConfigController
         finally { Marshal.ReleaseComObject(enumerator); }
     }
 
+    public (bool ok, string message) SetSessionChannelVolume(string endpointId, int pid, string? sessionInstanceId, int channelIndex, float scalar)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId) || channelIndex < 0) return (false, "Invalid channel volume arguments.");
+        if (!float.IsFinite(scalar)) return (false, "Invalid channel volume value.");
+
+        try
+        {
+            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            try
+            {
+                if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                    return (false, "Endpoint not found.");
+                try
+                {
+                    var iid = AudioConstants.IID_IAudioSessionManager2;
+                    if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out var obj) != 0 || obj == null)
+                        return (false, "Failed to activate IAudioSessionManager2.");
+                    try
+                    {
+                        var mgr = (IAudioSessionManager2)obj;
+                        if (mgr.GetSessionEnumerator(out var sEnum) != 0 || sEnum == null)
+                            return (false, "Failed to enumerate sessions.");
+                        try
+                        {
+                            sEnum.GetCount(out int count);
+                            for (int i = 0; i < count; i++)
+                            {
+                                if (sEnum.GetSession(i, out var ctrl) != 0 || ctrl == null) continue;
+                                try
+                                {
+                                    var ctrl2 = ctrl as IAudioSessionControl2;
+                                    uint spid = 0;
+                                    string sInst = "";
+                                    if (ctrl2 != null)
+                                    {
+                                        ctrl2.GetProcessId(out spid);
+                                        ctrl2.GetSessionInstanceIdentifier(out sInst);
+                                    }
+                                    bool match = (!string.IsNullOrEmpty(sessionInstanceId) && string.Equals(sInst, sessionInstanceId, StringComparison.OrdinalIgnoreCase)) ||
+                                                 (spid == pid && string.IsNullOrEmpty(sessionInstanceId));
+                                    if (match && ctrl is IChannelAudioVolume cav)
+                                    {
+                                        Guid ctx = Guid.Empty;
+                                        cav.GetChannelCount(out uint chCount);
+                                        if (channelIndex >= chCount) return (false, $"Channel {channelIndex + 1} out of range ({chCount}ch).");
+                                        float[] vols = new float[chCount];
+                                        cav.GetAllVolumes(chCount, vols);
+                                        vols[channelIndex] = Math.Clamp(scalar, 0f, 1f);
+                                        int hr = cav.SetAllVolumes(chCount, vols, ref ctx);
+                                        return hr == 0
+                                            ? (true, $"Channel {channelIndex + 1} set to {Math.Round(vols[channelIndex] * 100)}%.")
+                                            : (false, $"IChannelAudioVolume HRESULT 0x{hr:X8}");
+                                    }
+                                }
+                                finally { Marshal.ReleaseComObject(ctrl); }
+                            }
+                            return (false, "Matching session no longer active.");
+                        }
+                        finally { Marshal.ReleaseComObject(sEnum); }
+                    }
+                    finally { Marshal.ReleaseComObject(obj); }
+                }
+                finally { Marshal.ReleaseComObject(dev); }
+            }
+            finally { Marshal.ReleaseComObject(enumerator); }
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
     public (bool ok, string message) SetSessionChannelBalance(string endpointId, int pid, string? sessionInstanceId, float leftScalar, float rightScalar)
     {
         if (string.IsNullOrWhiteSpace(endpointId)) return (false, "Invalid endpoint ID.");
@@ -301,25 +370,55 @@ internal sealed class AudioConfigController
             try
             {
                 int hr = 0;
+                // Windows Sound Control Panel (mmsys.cpl) stores AllowExclusiveMode & ExclusiveModePriority as VT_BOOL (11)
+                // with VARIANT_TRUE = -1 (0xFFFF) and VARIANT_FALSE = 0.
                 if (allowExclusive.HasValue)
                 {
                     var k = AudioConstants.PKEY_AudioEndpoint_AllowExclusiveMode;
-                    var pv = new PropVariant { vt = 19 /* VT_UI4 / REG_DWORD */, ptr1 = new IntPtr(allowExclusive.Value ? 1 : 0) };
+                    var pv = new PropVariant { vt = 11 /* VT_BOOL */, ptr1 = new IntPtr(allowExclusive.Value ? -1 : 0) };
                     hr = pc.SetPropertyValue(endpointId, 0, ref k, ref pv);
                 }
                 if (hr == 0 && exclusivePriority.HasValue)
                 {
                     var k = AudioConstants.PKEY_AudioEndpoint_ExclusiveModePriority;
-                    var pv = new PropVariant { vt = 19 /* VT_UI4 / REG_DWORD */, ptr1 = new IntPtr(exclusivePriority.Value ? 1 : 0) };
+                    var pv = new PropVariant { vt = 11 /* VT_BOOL */, ptr1 = new IntPtr(exclusivePriority.Value ? -1 : 0) };
                     hr = pc.SetPropertyValue(endpointId, 0, ref k, ref pv);
                 }
-                return hr == 0
-                    ? (true, "Exclusive mode policy updated.")
-                    : (false, $"SetPropertyValue HRESULT 0x{hr:X8}");
+                if (hr == 0)
+                {
+                    string lbl = string.Join(", ", new[]
+                    {
+                        allowExclusive.HasValue ? $"Ex.A={(allowExclusive.Value ? "ON" : "OFF")}" : null,
+                        exclusivePriority.HasValue ? $"Ex.P={(exclusivePriority.Value ? "ON" : "OFF")}" : null
+                    }.Where(x => x != null));
+                    return (true, $"Exclusive mode updated ({lbl}).");
+                }
+                return (false, $"SetPropertyValue HRESULT 0x{hr:X8}");
             }
             finally { Marshal.ReleaseComObject(pc); }
         }
-        catch (Exception ex) { return (false, ex.Message); }
+        catch (Exception ex) { AppLog.Trace("AudioConfig.SetExclusiveMode", ex); return (false, ex.Message); }
+    }
+
+    public (bool ok, string message) SetRawEndpointMode(string endpointId, bool enableRaw, bool isCapture)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid endpoint ID.");
+        if (!enableRaw)
+        {
+            var rFxOn = SetSysFxEnabled(endpointId, true);
+            return rFxOn.ok
+                ? (true, "Raw mode OFF — Windows APOs / Audio Enhancements restored (Disable_SysFx=0).")
+                : rFxOn;
+        }
+        if (isCapture)
+            return BypassAllMicEffects(endpointId);
+
+        var rFx = SetSysFxEnabled(endpointId, false);
+        var rEx = SetExclusiveMode(endpointId, true, true);
+        if (rFx.ok && rEx.ok)
+            return (true, "Raw mode ON — APOs bypassed (Disable_SysFx=1), Ex.A=ON, Ex.P=ON.");
+        return (rFx.ok || rEx.ok, $"Raw mode partial — APO: {rFx.message} · Excl: {rEx.message}");
     }
 
     public (bool ok, string message) PrepareExclusiveBypass(string endpointId)
@@ -595,6 +694,65 @@ internal sealed class AudioConfigController
     public (bool ok, string message) SetMicLoudnessEnabled(string endpointId, bool enabled)
     {
         return SetCaptureTopologyToggle(endpointId, new Guid("7D8B1437-DD53-4350-9C1B-1EE2890BD938"), "Loudness", enabled);
+    }
+
+    /// <summary>
+    /// Configures Windows' built-in Capture "Listen to this device" (Line-In / Sidetone) tab settings
+    /// via IPolicyConfig::SetPropertyValue (PKEY {24DBB0FC-9311-4B3D-9CF0-18FF155639D4},0/1/2).
+    /// </summary>
+    public (bool ok, string message) SetMicListenMode(string endpointId, bool? enabled, string? targetEndpointId, bool? onBattery)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid capture endpoint ID.");
+        try
+        {
+            var pc = (IPolicyConfig)new PolicyConfigClientCom();
+            try
+            {
+                int hr = 0;
+                if (targetEndpointId != null)
+                {
+                    var kTgt = AudioConstants.PKEY_AudioEndpoint_ListenTarget;
+                    if (string.IsNullOrWhiteSpace(targetEndpointId))
+                    {
+                        var pvEmpty = new PropVariant { vt = 0 /* VT_EMPTY = Default Playback Device */ };
+                        hr = pc.SetPropertyValue(endpointId, 0, ref kTgt, ref pvEmpty);
+                    }
+                    else
+                    {
+                        IntPtr pStr = Marshal.StringToCoTaskMemUni(targetEndpointId.Trim());
+                        try
+                        {
+                            var pvStr = new PropVariant { vt = 31 /* VT_LPWSTR */, ptr1 = pStr };
+                            hr = pc.SetPropertyValue(endpointId, 0, ref kTgt, ref pvStr);
+                        }
+                        finally { Marshal.FreeCoTaskMem(pStr); }
+                    }
+                }
+                if (hr == 0 && onBattery.HasValue)
+                {
+                    var kBat = AudioConstants.PKEY_AudioEndpoint_ListenOnBattery;
+                    var pvBat = new PropVariant { vt = 11 /* VT_BOOL */, ptr1 = new IntPtr(onBattery.Value ? -1 : 0) };
+                    hr = pc.SetPropertyValue(endpointId, 0, ref kBat, ref pvBat);
+                }
+                if (hr == 0 && enabled.HasValue)
+                {
+                    var kEn = AudioConstants.PKEY_AudioEndpoint_ListenEnabled;
+                    var pvEn = new PropVariant { vt = 11 /* VT_BOOL */, ptr1 = new IntPtr(enabled.Value ? -1 : 0) };
+                    hr = pc.SetPropertyValue(endpointId, 0, ref kEn, ref pvEn);
+                }
+                if (hr == 0)
+                {
+                    string status = enabled.HasValue
+                        ? (enabled.Value ? "Listen to this device ENABLED." : "Listen to this device DISABLED.")
+                        : "Listen playback routing updated.";
+                    return (true, status);
+                }
+                return (false, $"SetPropertyValue (Listen) HRESULT 0x{hr:X8}");
+            }
+            finally { Marshal.ReleaseComObject(pc); }
+        }
+        catch (Exception ex) { AppLog.Trace("AudioConfig.SetMicListenMode", ex); return (false, ex.Message); }
     }
 
     public (bool ok, string message) SetEndpointTone(string endpointId, string band, float levelDb)

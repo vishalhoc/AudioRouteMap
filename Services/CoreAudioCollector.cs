@@ -15,7 +15,7 @@ internal sealed class CoreAudioCollector
     private readonly ApoRegistryCollector _apoCollector;
     private readonly Dictionary<string, (EndpointLatencyInfo latency, List<SupportedAudioFormat> formats, bool? spatial)> _staticClientCache =
         new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<uint, (long tickMs, string procName, string exePath, List<string> apis, List<string> mods)> _procScanCache = new();
+    private static readonly Dictionary<uint, (long tickMs, string procName, string friendlyName, string windowTitle, string exePath, List<string> apis, List<string> mods)> _procScanCache = new();
     private const long ProcScanTtlMs = 15_000;
 
     public CoreAudioCollector(ApoRegistryCollector apoCollector)
@@ -800,6 +800,47 @@ internal sealed class CoreAudioCollector
                     }
                     finally { pvPrio.Dispose(); }
                 }
+
+                // Read Windows "Listen to this device" (Line-In / Sidetone) settings for Capture endpoints
+                if (ep.DataFlow == "Capture")
+                {
+                    var kListenEn = AudioConstants.PKEY_AudioEndpoint_ListenEnabled;
+                    if (pc.GetPropertyValue(ep.Id, 0, ref kListenEn, out var pvLE) == 0)
+                    {
+                        try
+                        {
+                            if (pvLE.vt == 11)
+                                ep.ListenEnabled = (short)(pvLE.ptr1.ToInt64() & 0xFFFF) != 0;
+                            else if (pvLE.vt == 19 || pvLE.vt == 3)
+                                ep.ListenEnabled = (pvLE.ptr1.ToInt64() & 0xFFFFFFFF) != 0;
+                        }
+                        finally { pvLE.Dispose(); }
+                    }
+
+                    var kListenTgt = AudioConstants.PKEY_AudioEndpoint_ListenTarget;
+                    if (pc.GetPropertyValue(ep.Id, 0, ref kListenTgt, out var pvLT) == 0)
+                    {
+                        try
+                        {
+                            if (pvLT.vt == 31 /* VT_LPWSTR */ && pvLT.ptr1 != IntPtr.Zero)
+                                ep.ListenTargetEndpointId = Marshal.PtrToStringUni(pvLT.ptr1) ?? "";
+                        }
+                        finally { pvLT.Dispose(); }
+                    }
+
+                    var kListenBat = AudioConstants.PKEY_AudioEndpoint_ListenOnBattery;
+                    if (pc.GetPropertyValue(ep.Id, 0, ref kListenBat, out var pvLB) == 0)
+                    {
+                        try
+                        {
+                            if (pvLB.vt == 11)
+                                ep.ListenOnBattery = (short)(pvLB.ptr1.ToInt64() & 0xFFFF) != 0;
+                            else if (pvLB.vt == 19 || pvLB.vt == 3)
+                                ep.ListenOnBattery = (pvLB.ptr1.ToInt64() & 0xFFFFFFFF) != 0;
+                        }
+                        finally { pvLB.Dispose(); }
+                    }
+                }
             }
             finally { Marshal.ReleaseComObject(pc); }
         }
@@ -1027,6 +1068,8 @@ internal sealed class CoreAudioCollector
                         }
 
                         string procName = isSys ? "System Sounds" : $"PID {pid}";
+                        string friendlyAppName = procName;
+                        string winTitle = "";
                         string exePath = "";
                         var detectedApis = new List<string>();
                         var loadedMods = new List<string>();
@@ -1037,6 +1080,8 @@ internal sealed class CoreAudioCollector
                             if (_procScanCache.TryGetValue(pid, out var cachedProc) && (nowMs - cachedProc.tickMs) < ProcScanTtlMs)
                             {
                                 procName = isSys ? $"System Sounds ({cachedProc.procName})" : cachedProc.procName;
+                                friendlyAppName = isSys ? $"System Sounds ({cachedProc.friendlyName})" : cachedProc.friendlyName;
+                                winTitle = isSys ? "" : cachedProc.windowTitle;
                                 exePath = cachedProc.exePath;
                                 detectedApis = cachedProc.apis;
                                 loadedMods = cachedProc.mods;
@@ -1051,10 +1096,14 @@ internal sealed class CoreAudioCollector
                                 }
                                 catch (Exception ex) { AppLog.Trace("CoreAudioCollector#6", ex); }
                                 exePath = ProcessInspector.TryGetExePath((int)pid);
+                                string rawFriendly = ProcessInspector.TryGetFriendlyAppName(exePath, rawProc);
+                                string rawWinTitle = isSys ? "" : ProcessInspector.TryGetMainWindowTitle((int)pid);
                                 (detectedApis, loadedMods) = ProcessInspector.InspectAudioModules((int)pid);
                                 if (_procScanCache.Count > 256) _procScanCache.Clear();
-                                _procScanCache[pid] = (nowMs, rawProc, exePath, detectedApis, loadedMods);
+                                _procScanCache[pid] = (nowMs, rawProc, rawFriendly, rawWinTitle, exePath, detectedApis, loadedMods);
                                 procName = isSys ? $"System Sounds ({rawProc})" : rawProc;
+                                friendlyAppName = isSys ? $"System Sounds ({rawFriendly})" : rawFriendly;
+                                winTitle = rawWinTitle;
                             }
                         }
                         else
@@ -1079,17 +1128,38 @@ internal sealed class CoreAudioCollector
                         }
 
                         float peak = 0f;
+                        var chPeaks = new List<float>();
                         bool hasSessionMeter = false;
                         if (ctrl is IAudioMeterInformation meter)
                         {
                             meter.GetPeakValue(out peak);
                             meter.GetMeteringChannelCount(out uint meterCh);
+                            if (meterCh > 0 && meterCh <= 32)
+                            {
+                                var pVals = new float[meterCh];
+                                if (meter.GetChannelsPeakValues(meterCh, pVals) == 0)
+                                    chPeaks.AddRange(pVals);
+                            }
                             hasSessionMeter = meterCh > 0 || peak > 0f;
                         }
 
                         string cleanDisp = string.IsNullOrWhiteSpace(dispName) || dispName.StartsWith("@")
-                            ? procName
+                            ? friendlyAppName
                             : dispName;
+
+                        string persistedOut = pid > 0
+                            ? (persistedOutCache.TryGetValue(pid, out var po) ? po : (persistedOutCache[pid] = AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eRender)))
+                            : "";
+                        string persistedIn = pid > 0
+                            ? (persistedInCache.TryGetValue(pid, out var pi) ? pi : (persistedInCache[pid] = AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eCapture)))
+                            : "";
+                        string flowPersisted = ep.DataFlow == "Capture" ? persistedIn : persistedOut;
+                        bool routePending = !string.IsNullOrEmpty(flowPersisted) &&
+                                            !flowPersisted.Equals(ep.Id, StringComparison.OrdinalIgnoreCase);
+
+                        var loadedLegacy = detectedApis
+                            .Where(a => !a.Equals("WASAPI", StringComparison.OrdinalIgnoreCase))
+                            .ToList();
 
                         allSessions.Add(new AudioSessionInfo
                         {
@@ -1099,6 +1169,8 @@ internal sealed class CoreAudioCollector
                             DataFlow = ep.DataFlow,
                             ProcessId = (int)pid,
                             ProcessName = procName,
+                            FriendlyAppName = friendlyAppName,
+                            WindowTitle = winTitle,
                             ExePath = exePath,
                             DisplayName = cleanDisp,
                             SessionIdentifier = sessId ?? "",
@@ -1109,14 +1181,14 @@ internal sealed class CoreAudioCollector
                             IsMuted = isMuted,
                             ChannelVolumes = chVols,
                             PeakLevel = peak,
+                            ChannelPeaks = chPeaks,
                             HasSessionMeter = hasSessionMeter,
-                            PersistedOutputEndpointId = pid > 0
-                                ? (persistedOutCache.TryGetValue(pid, out var po) ? po : (persistedOutCache[pid] = AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eRender)))
-                                : "",
-                            PersistedInputEndpointId = pid > 0
-                                ? (persistedInCache.TryGetValue(pid, out var pi) ? pi : (persistedInCache[pid] = AudioPolicyConfigClient.GetPersistedEndpoint(pid, EDataFlow.eCapture)))
-                                : "",
+                            ActiveApi = "WASAPI",
+                            PersistedOutputEndpointId = persistedOut,
+                            PersistedInputEndpointId = persistedIn,
+                            RoutePendingRestart = routePending,
                             DetectedAudioApis = detectedApis,
+                            LoadedLegacyDlls = loadedLegacy,
                             LoadedAudioModules = loadedMods
                         });
                     }
