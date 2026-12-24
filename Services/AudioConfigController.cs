@@ -783,23 +783,28 @@ internal sealed class AudioConfigController
                     return (false, $"Hardware {label} topology unavailable.");
                 try
                 {
-                    if (epTopo.GetConnector(0, out var epConn) != 0 || epConn == null)
+                    if (epTopo.GetConnectorCount(out uint cCount) != 0 || cCount == 0)
                         return (false, $"Hardware {label} connector not found.");
-                    try
+                    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var visitedTopos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    int changed = 0;
+                    for (uint ci = 0; ci < cCount; ci++)
                     {
-                        if (epConn.GetConnectedTo(out var targetConn) != 0 || targetConn is not IPart startPart)
-                            return (false, $"Hardware {label} is not exposed by this driver.");
+                        if (epTopo.GetConnector(ci, out var epConn) != 0 || epConn == null) continue;
                         try
                         {
-                            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                            int changed = WalkAndSetTone(startPart, targetIid, levelDb, visited, 0);
-                            return changed > 0
-                                ? (true, $"Hardware {label} set to {levelDb:+0.#;-0.#;0} dB.")
-                                : (false, $"Hardware {label} control is not exposed by this driver.");
+                            if (epConn.GetConnectedTo(out var targetConn) != 0 || targetConn is not IPart startPart) continue;
+                            try
+                            {
+                                changed += WalkAndSetTone(startPart, targetIid, levelDb, visited, visitedTopos, 0);
+                            }
+                            finally { Marshal.ReleaseComObject(targetConn); }
                         }
-                        finally { Marshal.ReleaseComObject(targetConn); }
+                        finally { Marshal.ReleaseComObject(epConn); }
                     }
-                    finally { Marshal.ReleaseComObject(epConn); }
+                    return changed > 0
+                        ? (true, $"Hardware {label} set to {levelDb:+0.#;-0.#;0} dB.")
+                        : (false, $"Hardware {label} control is not exposed by this driver.");
                 }
                 finally { Marshal.ReleaseComObject(topoObj); }
             }
@@ -808,7 +813,7 @@ internal sealed class AudioConfigController
         finally { Marshal.ReleaseComObject(enumerator); }
     }
 
-    private static int WalkAndSetTone(IPart part, Guid targetIid, float levelDb, HashSet<string> visited, int depth)
+    private static int WalkAndSetTone(IPart part, Guid targetIid, float levelDb, HashSet<string> visited, HashSet<string> visitedTopos, int depth)
     {
         if (depth > 24 || visited.Count > 64) return 0;
         part.GetGlobalId(out string gid);
@@ -848,7 +853,7 @@ internal sealed class AudioConfigController
                 {
                     if (list.GetPart(i, out var child) == 0 && child != null)
                     {
-                        try { sum += WalkAndSetTone(child, targetIid, levelDb, visited, depth + 1); }
+                        try { sum += WalkAndSetTone(child, targetIid, levelDb, visited, visitedTopos, depth + 1); }
                         finally { Marshal.ReleaseComObject(child); }
                     }
                 }
@@ -865,9 +870,11 @@ internal sealed class AudioConfigController
             conn.GetDeviceIdConnectedTo(out string cDev) == 0 &&
             !string.IsNullOrWhiteSpace(cDev) &&
             !cDev.StartsWith(@"SWD\MMDEVAPI", StringComparison.OrdinalIgnoreCase) &&
+            !cDev.StartsWith("{0.", StringComparison.OrdinalIgnoreCase) &&
+            visitedTopos.Add(cDev) &&
             conn.GetConnectedTo(out var nextConn) == 0 && nextConn is IPart nextPart)
         {
-            try { changed += WalkAndSetTone(nextPart, targetIid, levelDb, visited, depth + 1); }
+            try { changed += WalkAndSetTone(nextPart, targetIid, levelDb, visited, visitedTopos, depth + 1); }
             finally { Marshal.ReleaseComObject(nextConn); }
         }
         return changed;
@@ -979,23 +986,28 @@ internal sealed class AudioConfigController
                     return (false, $"{label} topology unavailable.");
                 try
                 {
-                    if (epTopo.GetConnector(0, out var epConn) != 0 || epConn == null)
+                    if (epTopo.GetConnectorCount(out uint cCount) != 0 || cCount == 0)
                         return (false, $"{label} connector not found.");
-                    try
+                    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var visitedTopos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    int changed = 0;
+                    for (uint ci = 0; ci < cCount; ci++)
                     {
-                        if (epConn.GetConnectedTo(out var targetConn) != 0 || targetConn is not IPart startPart)
-                            return (false, $"{label} is not exposed by this driver.");
+                        if (epTopo.GetConnector(ci, out var epConn) != 0 || epConn == null) continue;
                         try
                         {
-                            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                            int changed = WalkAndSetToggle(startPart, targetIid, enabled, visited, 0);
-                            if (changed > 0)
-                                return (true, $"Hardware {label} set to {(enabled ? "ON" : "OFF")} ({changed} subunit{(changed == 1 ? "" : "s")}).");
-                            return (false, $"{label} control is not exposed by this driver.");
+                            if (epConn.GetConnectedTo(out var targetConn) != 0 || targetConn is not IPart startPart) continue;
+                            try
+                            {
+                                changed += WalkAndSetToggle(startPart, targetIid, enabled, visited, visitedTopos, 0);
+                            }
+                            finally { Marshal.ReleaseComObject(targetConn); }
                         }
-                        finally { Marshal.ReleaseComObject(targetConn); }
+                        finally { Marshal.ReleaseComObject(epConn); }
                     }
-                    finally { Marshal.ReleaseComObject(epConn); }
+                    if (changed > 0)
+                        return (true, $"Hardware {label} set to {(enabled ? "ON" : "OFF")} ({changed} subunit{(changed == 1 ? "" : "s")}).");
+                    return (false, $"{label} control is not exposed by this driver.");
                 }
                 finally { Marshal.ReleaseComObject(topoObj); }
             }
@@ -1004,7 +1016,7 @@ internal sealed class AudioConfigController
         finally { Marshal.ReleaseComObject(enumerator); }
     }
 
-    private static int WalkAndSetToggle(IPart part, Guid targetIid, bool enabled, HashSet<string> visited, int depth)
+    private static int WalkAndSetToggle(IPart part, Guid targetIid, bool enabled, HashSet<string> visited, HashSet<string> visitedTopos, int depth)
     {
         if (depth > 24 || visited.Count > 64) return 0;
         part.GetGlobalId(out string gid);
@@ -1037,7 +1049,7 @@ internal sealed class AudioConfigController
                 {
                     if (list.GetPart(i, out var child) == 0 && child != null)
                     {
-                        try { sum += WalkAndSetToggle(child, targetIid, enabled, visited, depth + 1); }
+                        try { sum += WalkAndSetToggle(child, targetIid, enabled, visited, visitedTopos, depth + 1); }
                         finally { Marshal.ReleaseComObject(child); }
                     }
                 }
@@ -1054,13 +1066,151 @@ internal sealed class AudioConfigController
             conn.GetDeviceIdConnectedTo(out string cDev) == 0 &&
             !string.IsNullOrWhiteSpace(cDev) &&
             !cDev.StartsWith(@"SWD\MMDEVAPI", StringComparison.OrdinalIgnoreCase) &&
+            !cDev.StartsWith("{0.", StringComparison.OrdinalIgnoreCase) &&
+            visitedTopos.Add(cDev) &&
             conn.GetConnectedTo(out var nextConn) == 0 && nextConn is IPart nextPart)
         {
-            try { countChanged += WalkAndSetToggle(nextPart, targetIid, enabled, visited, depth + 1); }
+            try { countChanged += WalkAndSetToggle(nextPart, targetIid, enabled, visited, visitedTopos, depth + 1); }
             finally { Marshal.ReleaseComObject(nextConn); }
         }
 
         return countChanged;
+    }
+
+    public (bool ok, string message) SetKsSubunitVolume(string endpointId, uint localId, float levelDb)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId) || !float.IsFinite(levelDb))
+            return (false, "Invalid KS subunit volume request.");
+        return MutateKsSubunit(endpointId, localId, part =>
+        {
+            var iid = new Guid("7FB7B48F-531D-44A2-BCB3-5AD5A134B3DC"); // IAudioVolumeLevel
+            if (part.Activate(CLSCTX_ALL, ref iid, out var obj) != 0 || obj is not IKsAudioVolumeLevel vol)
+                return (false, "Subunit does not expose IAudioVolumeLevel.");
+            try
+            {
+                Guid ctx = Guid.Empty;
+                float clamped = levelDb;
+                if (vol.GetLevelRange(0, out float minDb, out float maxDb, out _) == 0)
+                    clamped = Math.Clamp(levelDb, minDb, maxDb);
+                int hr = vol.SetLevelUniform(clamped, ref ctx);
+                return hr == 0
+                    ? (true, $"KS subunit volume set to {clamped:+0.#;-0.#;0} dB.")
+                    : (false, $"SetLevelUniform HRESULT 0x{hr:X8}");
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        });
+    }
+
+    public (bool ok, string message) SetKsSubunitMute(string endpointId, uint localId, bool muted)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return (false, "Invalid KS subunit mute request.");
+        return MutateKsSubunit(endpointId, localId, part =>
+        {
+            var iid = new Guid("DF45AEEA-B74A-4B6B-AFAD-2366B6AA012E"); // IAudioMute
+            if (part.Activate(CLSCTX_ALL, ref iid, out var obj) != 0 || obj is not IKsAudioMute mute)
+                return (false, "Subunit does not expose IAudioMute.");
+            try
+            {
+                Guid ctx = Guid.Empty;
+                int hr = mute.SetMute(muted, ref ctx);
+                return hr == 0
+                    ? (true, $"KS subunit {(muted ? "MUTED" : "UNMUTED")}.")
+                    : (false, $"SetMute HRESULT 0x{hr:X8}");
+            }
+            finally { Marshal.ReleaseComObject(obj); }
+        });
+    }
+
+    private static (bool ok, string message) MutateKsSubunit(string endpointId, uint localId, Func<IPart, (bool ok, string msg)> action)
+    {
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        try
+        {
+            if (enumerator.GetDevice(endpointId, out var dev) != 0 || dev == null)
+                return (false, "Endpoint not found.");
+            try
+            {
+                var topoIid = AudioConstants.IID_IDeviceTopology;
+                if (dev.Activate(ref topoIid, CLSCTX_ALL, IntPtr.Zero, out var topoObj) != 0 || topoObj is not IDeviceTopology epTopo)
+                    return (false, "IDeviceTopology unavailable.");
+                try
+                {
+                    if (epTopo.GetConnectorCount(out uint cCount) != 0 || cCount == 0)
+                        return (false, "No topology connector found.");
+                    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var visitedTopos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    (bool found, bool ok, string msg) Find(IPart part, int depth)
+                    {
+                        if (depth > 28 || visited.Count > 80) return (false, false, "");
+                        part.GetGlobalId(out string gid);
+                        if (string.IsNullOrWhiteSpace(gid) || !visited.Add(gid)) return (false, false, "");
+                        part.GetLocalId(out uint lid);
+                        if (lid == localId)
+                        {
+                            var r = action(part);
+                            return (true, r.ok, r.msg);
+                        }
+                        (bool, bool, string) WalkList(int hr, IPartsList? list)
+                        {
+                            if (hr != 0 || list == null) return (false, false, "");
+                            try
+                            {
+                                list.GetCount(out uint cnt);
+                                for (uint i = 0; i < cnt; i++)
+                                {
+                                    if (list.GetPart(i, out var ch) != 0 || ch == null) continue;
+                                    try
+                                    {
+                                        var res = Find(ch, depth + 1);
+                                        if (res.found) return res;
+                                    }
+                                    finally { Marshal.ReleaseComObject(ch); }
+                                }
+                            }
+                            finally { Marshal.ReleaseComObject(list); }
+                            return (false, false, "");
+                        }
+                        var ri = WalkList(part.EnumPartsIncoming(out var inL), inL);
+                        if (ri.Item1) return ri;
+                        var ro = WalkList(part.EnumPartsOutgoing(out var outL), outL);
+                        if (ro.Item1) return ro;
+                        if (part is IConnector cn && cn.GetType(out var ct) == 0 && ct == ConnectorType.SoftwareIo &&
+                            cn.IsConnected(out bool isC) == 0 && isC &&
+                            cn.GetDeviceIdConnectedTo(out string cDev) == 0 &&
+                            !string.IsNullOrWhiteSpace(cDev) &&
+                            !cDev.StartsWith(@"SWD\MMDEVAPI", StringComparison.OrdinalIgnoreCase) &&
+                            !cDev.StartsWith("{0.", StringComparison.OrdinalIgnoreCase) &&
+                            visitedTopos.Add(cDev) &&
+                            cn.GetConnectedTo(out var nextC) == 0 && nextC is IPart nextP)
+                        {
+                            try { return Find(nextP, depth + 1); }
+                            finally { Marshal.ReleaseComObject(nextC); }
+                        }
+                        return (false, false, "");
+                    }
+                    for (uint ci = 0; ci < cCount; ci++)
+                    {
+                        if (epTopo.GetConnector(ci, out var epConn) != 0 || epConn == null) continue;
+                        try
+                        {
+                            if (epConn.GetConnectedTo(out var tgt) != 0 || tgt is not IPart startP) continue;
+                            try
+                            {
+                                var res = Find(startP, 0);
+                                if (res.found) return (res.ok, res.msg);
+                            }
+                            finally { Marshal.ReleaseComObject(tgt); }
+                        }
+                        finally { Marshal.ReleaseComObject(epConn); }
+                    }
+                    return (false, $"KS subunit (localId {localId}) not found.");
+                }
+                finally { Marshal.ReleaseComObject(topoObj); }
+            }
+            finally { Marshal.ReleaseComObject(dev); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
     }
 
     public (bool ok, string message) BulkConfigureEndpoints(

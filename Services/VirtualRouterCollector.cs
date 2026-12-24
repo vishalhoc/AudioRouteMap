@@ -63,14 +63,22 @@ internal sealed class VirtualRouterCollector
 
             vm.GetFloat($"Strip[{s}].Gain", out float gain);
             vm.GetFloat($"Strip[{s}].Mute", out float mute);
+            vm.GetFloat($"Strip[{s}].Solo", out float solo);
+            vm.GetFloat($"Strip[{s}].Mono", out float sMono);
+            vm.GetFloat($"Strip[{s}].Comp", out float comp);
+            vm.GetFloat($"Strip[{s}].Gate", out float gate);
 
-            float peak = 0;
+            float peak = 0, peakL = 0, peakR = 0;
             int chStart = isVirt ? (physIn * 2 + virtIdx * 8) : (s * 2);
             int chCount = isVirt ? 8 : 2;
             for (int c = 0; c < chCount; c++)
             {
-                if (vm.GetLevel(1, chStart + c, out float lv) && lv > peak)
-                    peak = lv;
+                if (vm.GetLevel(1, chStart + c, out float lv))
+                {
+                    if (c == 0) peakL = lv;
+                    else if (c == 1) peakR = lv;
+                    if (lv > peak) peak = lv;
+                }
             }
 
             var routed = new List<string>();
@@ -131,7 +139,13 @@ internal sealed class VirtualRouterCollector
                 SourceDriverMode = srcMode,
                 GainDb = (float)Math.Round(gain, 1),
                 IsMuted = mute >= 0.5f,
+                IsSolo = solo >= 0.5f,
+                IsMono = sMono >= 0.5f,
+                Comp = (float)Math.Round(comp, 1),
+                Gate = (float)Math.Round(gate, 1),
                 PeakLevel = peak,
+                PeakL = peakL,
+                PeakR = peakR,
                 RoutedBuses = routed
             });
         }
@@ -142,12 +156,21 @@ internal sealed class VirtualRouterCollector
             vm.GetFloat($"Bus[{b}].device.sr", out float sr);
             vm.GetFloat($"Bus[{b}].Gain", out float gain);
             vm.GetFloat($"Bus[{b}].Mute", out float mute);
+            vm.GetFloat($"Bus[{b}].EQ.on", out float eqOn);
+            vm.GetFloat($"Bus[{b}].Mono", out float bMono);
+            vm.GetFloat($"Bus[{b}].Mode.Amix", out float modeA);
+            vm.GetFloat($"Bus[{b}].Mode.Bmix", out float modeB);
+            string bMode = modeA >= 0.5f ? "Amix" : (modeB >= 0.5f ? "Bmix" : "normal");
 
-            float peak = 0;
+            float peak = 0, peakL = 0, peakR = 0;
             for (int c = 0; c < 8; c++)
             {
-                if (vm.GetLevel(3, b * 8 + c, out float lv) && lv > peak)
-                    peak = lv;
+                if (vm.GetLevel(3, b * 8 + c, out float lv))
+                {
+                    if (c == 0) peakL = lv;
+                    else if (c == 1) peakR = lv;
+                    if (lv > peak) peak = lv;
+                }
             }
 
             var matchDesc = outDescs.FirstOrDefault(d => d.name.Equals(devName, StringComparison.OrdinalIgnoreCase));
@@ -170,7 +193,12 @@ internal sealed class VirtualRouterCollector
                 SampleRate = (int)sr,
                 GainDb = (float)Math.Round(gain, 1),
                 IsMuted = mute >= 0.5f,
+                IsEqOn = eqOn >= 0.5f,
+                IsMono = bMono >= 0.5f,
+                BusMode = bMode,
                 PeakLevel = peak,
+                PeakL = peakL,
+                PeakR = peakR,
                 TargetEndpointId = targetEp?.Id ?? "",
                 TargetKernelDeviceId = targetKd?.InstanceId ?? ""
             });
@@ -181,12 +209,21 @@ internal sealed class VirtualRouterCollector
             int bIdx = physBus + vb;
             vm.GetFloat($"Bus[{bIdx}].Gain", out float gain);
             vm.GetFloat($"Bus[{bIdx}].Mute", out float mute);
+            vm.GetFloat($"Bus[{bIdx}].EQ.on", out float eqOn);
+            vm.GetFloat($"Bus[{bIdx}].Mono", out float bMono);
+            vm.GetFloat($"Bus[{bIdx}].Mode.Amix", out float modeA);
+            vm.GetFloat($"Bus[{bIdx}].Mode.Bmix", out float modeB);
+            string bMode = modeA >= 0.5f ? "Amix" : (modeB >= 0.5f ? "Bmix" : "normal");
 
-            float peak = 0;
+            float peak = 0, peakL = 0, peakR = 0;
             for (int c = 0; c < 8; c++)
             {
-                if (vm.GetLevel(3, bIdx * 8 + c, out float lv) && lv > peak)
-                    peak = lv;
+                if (vm.GetLevel(3, bIdx * 8 + c, out float lv))
+                {
+                    if (c == 0) peakL = lv;
+                    else if (c == 1) peakR = lv;
+                    if (lv > peak) peak = lv;
+                }
             }
 
             string busLabel = $"B{vb + 1}";
@@ -208,7 +245,12 @@ internal sealed class VirtualRouterCollector
                 SampleRate = (int)(ep?.MixFormat?.SampleRate ?? 0),
                 GainDb = (float)Math.Round(gain, 1),
                 IsMuted = mute >= 0.5f,
+                IsEqOn = eqOn >= 0.5f,
+                IsMono = bMono >= 0.5f,
+                BusMode = bMode,
                 PeakLevel = peak,
+                PeakL = peakL,
+                PeakR = peakR,
                 TargetEndpointId = ep?.Id ?? "",
                 TargetKernelDeviceId = ep?.Topology.HardwareDeviceId ?? ""
             });

@@ -327,6 +327,7 @@ internal sealed class CoreAudioCollector
 
     private static void WalkQuickMicToggles(IPart part, AudioEndpointInfo ep, HashSet<string> visited, int depth)
     {
+        if (ep.DataFlow != "Capture") return;
         if (depth > 18 || visited.Count > 48 || (ep.MicAgcEnabled.HasValue && ep.MicLoudnessEnabled.HasValue)) return;
         part.GetGlobalId(out string gid);
         if (string.IsNullOrWhiteSpace(gid) || !visited.Add(gid)) return;
@@ -1256,10 +1257,13 @@ internal sealed class CoreAudioCollector
                 .Distinct()
                 .ToList();
             info.KsNodeSummary = subunitNames.Count > 0 ? string.Join(" -> ", subunitNames) : "Direct KS Bridge";
-            var agcNode = info.Nodes.FirstOrDefault(n => n.HardwareAgcEnabled.HasValue);
-            if (agcNode != null) ep.MicAgcEnabled = agcNode.HardwareAgcEnabled;
-            var loudNode = info.Nodes.FirstOrDefault(n => n.HardwareLoudnessEnabled.HasValue);
-            if (loudNode != null) ep.MicLoudnessEnabled = loudNode.HardwareLoudnessEnabled;
+            if (ep.DataFlow == "Capture")
+            {
+                var agcNode = info.Nodes.FirstOrDefault(n => n.HardwareAgcEnabled.HasValue);
+                if (agcNode != null) ep.MicAgcEnabled = agcNode.HardwareAgcEnabled;
+                var loudNode = info.Nodes.FirstOrDefault(n => n.HardwareLoudnessEnabled.HasValue);
+                if (loudNode != null) ep.MicLoudnessEnabled = loudNode.HardwareLoudnessEnabled;
+            }
             ep.ToneControls = info.Nodes
                 .SelectMany(n => n.ToneControls)
                 .GroupBy(t => t.Band, StringComparer.OrdinalIgnoreCase)
@@ -1292,7 +1296,11 @@ internal sealed class CoreAudioCollector
         HashSet<string> visitedTopos,
         int depth)
     {
-        if (depth > 28 || visitedParts.Count > 80) return;
+        if (depth > 28 || visitedParts.Count > 80)
+        {
+            info.IsTruncated = true;
+            return;
+        }
 
         part.GetGlobalId(out string globalId);
         if (string.IsNullOrWhiteSpace(globalId) || !visitedParts.Add(globalId))
@@ -1354,8 +1362,28 @@ internal sealed class CoreAudioCollector
                                 {
                                     try
                                     {
-                                        if (ksVol.GetLevel(0, out float db) == 0)
+                                        if (ksVol.GetChannelCount(out uint chCnt) == 0 && chCnt > 0)
+                                        {
+                                            node.HardwareVolumeChannelCount = chCnt;
+                                            if (ksVol.GetLevelRange(0, out float minDb, out float maxDb, out float stepDb) == 0)
+                                            {
+                                                node.HardwareVolumeMinDb = (float)Math.Round(minDb, 2);
+                                                node.HardwareVolumeMaxDb = (float)Math.Round(maxDb, 2);
+                                                node.HardwareVolumeStepDb = stepDb > 0 ? (float)Math.Round(stepDb, 2) : 0.5f;
+                                            }
+                                            uint readCh = Math.Min(chCnt, 8u);
+                                            for (uint ch = 0; ch < readCh; ch++)
+                                            {
+                                                if (ksVol.GetLevel(ch, out float cDb) == 0)
+                                                    node.HardwareChannelVolumesDb.Add((float)Math.Round(cDb, 2));
+                                            }
+                                            if (node.HardwareChannelVolumesDb.Count > 0)
+                                                node.HardwareVolumeDb = node.HardwareChannelVolumesDb[0];
+                                        }
+                                        else if (ksVol.GetLevel(0, out float db) == 0)
+                                        {
                                             node.HardwareVolumeDb = (float)Math.Round(db, 2);
+                                        }
                                     }
                                     finally { Marshal.ReleaseComObject(vObj); }
                                 }

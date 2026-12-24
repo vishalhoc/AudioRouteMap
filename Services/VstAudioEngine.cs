@@ -881,6 +881,10 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
         private AsioHostEngine? _asio;
         private float[][] _workBufs = Array.Empty<float[]>();
         private float[][] _procBufs = Array.Empty<float[]>();
+        private GCHandle[] _workHandles = Array.Empty<GCHandle>();
+        private GCHandle[] _procHandles = Array.Empty<GCHandle>();
+        private IntPtr[] _workPtrs = Array.Empty<IntPtr>();
+        private IntPtr[] _procPtrs = Array.Empty<IntPtr>();
         private int _multiCh = 2;
         private volatile bool _isRunning;
         private string _lastError = "";
@@ -917,10 +921,18 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
             int bufAlloc = Math.Max(buf, 4096);
             _workBufs = new float[_multiCh][];
             _procBufs = new float[_multiCh][];
+            _workHandles = new GCHandle[_multiCh];
+            _procHandles = new GCHandle[_multiCh];
+            _workPtrs = new IntPtr[_multiCh];
+            _procPtrs = new IntPtr[_multiCh];
             for (int c = 0; c < _multiCh; c++)
             {
                 _workBufs[c] = new float[bufAlloc];
                 _procBufs[c] = new float[bufAlloc];
+                _workHandles[c] = GCHandle.Alloc(_workBufs[c], GCHandleType.Pinned);
+                _procHandles[c] = GCHandle.Alloc(_procBufs[c], GCHandleType.Pinned);
+                _workPtrs[c] = _workHandles[c].AddrOfPinnedObject();
+                _procPtrs[c] = _procHandles[c].AddrOfPinnedObject();
             }
 
             foreach (var st in _stages)
@@ -989,7 +1001,7 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
 
             for (int si = 0; si < _stages.Length; si++)
             {
-                ProcessStageMulti(_stages[si], _workBufs, _multiCh, _procBufs, _multiCh, frames, SampleRate, si == _stages.Length - 1);
+                ProcessStageMulti(_stages[si], _workBufs, _multiCh, _procBufs, _multiCh, frames, SampleRate, si == _stages.Length - 1, _workPtrs, _procPtrs);
             }
 
             for (int c = 0; c < outs.Length; c++)
@@ -1031,6 +1043,8 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
         {
             var st = _stages.FirstOrDefault(s => string.Equals(s.NodeId, nodeId, StringComparison.OrdinalIgnoreCase)) ?? _stages[0];
             bool live = IsRunning;
+            double extraPlugMs = _stages.Sum(s =>
+                ((s.Vst2?.InitialDelaySamples ?? 0) + (s.Vst3?.InitialDelaySamples ?? 0)) * 1000.0 / Math.Max(8000, _asio?.SampleRate ?? 48000));
             return new PluginRuntimeState
             {
                 IsRunning = live,
@@ -1042,7 +1056,7 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
                 OutputPeak = Volatile.Read(ref st.OutPeak),
                 SampleRate = _asio?.SampleRate ?? 44100,
                 BufferFrames = _asio?.BufferFrames ?? 512,
-                LatencyMs = Math.Round(_asio?.LatencyMs ?? 0, 1),
+                LatencyMs = Math.Round((_asio?.LatencyMs ?? 0) + extraPlugMs, 1),
                 CpuPct = Math.Round(_asio?.CpuPct ?? 0, 2),
                 Xruns = 0,
                 HasEditor = (st.Vst2?.HasEditor ?? false) || (st.Vst3?.HasEditor ?? false),
@@ -1076,6 +1090,12 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
             _asio?.Dispose();
             _asio = null;
             DisposeStages();
+            foreach (var h in _workHandles) if (h.IsAllocated) h.Free();
+            foreach (var h in _procHandles) if (h.IsAllocated) h.Free();
+            _workHandles = Array.Empty<GCHandle>();
+            _procHandles = Array.Empty<GCHandle>();
+            _workPtrs = Array.Empty<IntPtr>();
+            _procPtrs = Array.Empty<IntPtr>();
         }
     }
 
@@ -1090,6 +1110,8 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
         private readonly string _outName;
         private readonly int _inChOffset;
         private readonly int _outChOffset;
+        private readonly int _inChR;
+        private readonly int _outChR;
 
         // Telemetry (atomically written on audio thread)
         private volatile bool _isRunning;
@@ -1149,14 +1171,16 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
             _inIsLoopback = inIsLoopback;
             _outEpId = outEpId;
             _outName = outName;
-            _inChOffset = Math.Clamp(chain[0].InputChannelOffset, 0, 30);
-            _outChOffset = Math.Clamp(chain[^1].OutputChannelOffset, 0, 30);
-            if (_inChOffset == 0 && chain[0].InputSourceId.Contains(":in:", StringComparison.OrdinalIgnoreCase) &&
+            _inChOffset = Math.Clamp(chain[0].InputChannelMap?.Count > 0 && chain[0].InputChannelMap[0] >= 0 ? chain[0].InputChannelMap[0] : chain[0].InputChannelOffset, 0, 30);
+            _outChOffset = Math.Clamp(chain[^1].OutputChannelMap?.Count > 0 && chain[^1].OutputChannelMap[0] >= 0 ? chain[^1].OutputChannelMap[0] : chain[^1].OutputChannelOffset, 0, 30);
+            if (_inChOffset == 0 && (chain[0].InputChannelMap?.Count ?? 0) == 0 && chain[0].InputSourceId.Contains(":in:", StringComparison.OrdinalIgnoreCase) &&
                 int.TryParse(chain[0].InputSourceId.Split(':').Last(), out int parsedInCh))
                 _inChOffset = Math.Clamp(parsedInCh, 0, 30);
-            if (_outChOffset == 0 && chain[^1].OutputTargetId.Contains(":out:", StringComparison.OrdinalIgnoreCase) &&
+            if (_outChOffset == 0 && (chain[^1].OutputChannelMap?.Count ?? 0) == 0 && chain[^1].OutputTargetId.Contains(":out:", StringComparison.OrdinalIgnoreCase) &&
                 int.TryParse(chain[^1].OutputTargetId.Split(':').Last(), out int parsedOutCh))
                 _outChOffset = Math.Clamp(parsedOutCh, 0, 30);
+            _inChR = Math.Clamp(chain[0].InputChannelMap?.Count > 1 && chain[0].InputChannelMap[1] >= 0 ? chain[0].InputChannelMap[1] : _inChOffset + 1, 0, 31);
+            _outChR = Math.Clamp(chain[^1].OutputChannelMap?.Count > 1 && chain[^1].OutputChannelMap[1] >= 0 ? chain[^1].OutputChannelMap[1] : _outChOffset + 1, 0, 31);
         }
 
         public void UpdateStageParams(PluginNodeConfig cfg)
@@ -1322,7 +1346,7 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
                 }
                 _sampleRate = targetSr;
 
-                // Re-prepare any VST2 stages if output sample rate differed from pre-probed rate
+                // Re-prepare any VST2/VST3 stages if output sample rate differed from pre-probed rate
                 foreach (var st in _stages)
                 {
                     if (st.Vst2 != null && st.Vst2.SampleRate != targetSr)
@@ -1333,6 +1357,15 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
                             throw new InvalidOperationException($"{st.NodeName}: {reloadErr}");
                         if (!string.IsNullOrWhiteSpace(st.InitialChunk))
                             st.Vst2.SetStateBase64(st.InitialChunk);
+                    }
+                    else if (st.Vst3 != null && st.Vst3.SampleRate != targetSr)
+                    {
+                        st.Vst3.Dispose();
+                        st.Vst3 = new Vst3Host(st.PluginPath);
+                        if (!st.Vst3.Load(targetSr, DefaultBlockFrames, out string reloadErr))
+                            throw new InvalidOperationException($"{st.NodeName}: {reloadErr}");
+                        if (!string.IsNullOrWhiteSpace(st.InitialChunk))
+                            st.Vst3.SetStateBase64(st.InitialChunk);
                     }
                 }
 
@@ -1439,7 +1472,8 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
 
                 renClient.GetBufferSize(out uint renBufFrames);
                 _bufferFrames = (int)renBufFrames;
-                double extraVstMs = _stages.Sum(s => s.Vst2 != null ? (s.Vst2.InitialDelaySamples * 1000.0 / targetSr) : 0.0);
+                double extraVstMs = _stages.Sum(s =>
+                    ((s.Vst2?.InitialDelaySamples ?? 0) + (s.Vst3?.InitialDelaySamples ?? 0)) * 1000.0 / targetSr);
                 _latencyMs = (renBufFrames * 1000.0 / targetSr) + extraVstMs;
 
                 // Pre-allocated DSP scratch arrays (ZERO allocations inside loop!)
@@ -1460,6 +1494,7 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
                 double smoothedInPeak = 0;
                 double cpuWindowMs = 0;
                 long windowFrames = 0;
+                double fracPos = 0.0;
 
                 // Main lock-free real-time loop
                 while (!_stopEvent.IsSet && !_isDisposed)
@@ -1526,7 +1561,6 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
                     if (renClient.GetCurrentPadding(out uint padding) == 0)
                     {
                         int needed = (int)renBufFrames - (int)padding;
-                        double fracPos = 0.0;
                         while (needed > 0)
                         {
                             int chunk = Math.Min(needed, DefaultBlockFrames);
@@ -1560,7 +1594,7 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
                             }
                             int consumed = Math.Min(available, (int)fracPos);
                             _readPos += consumed;
-                            fracPos -= consumed;
+                            fracPos = Math.Clamp(fracPos - consumed, 0.0, 1.0);
 
                             // Process serial plugin chain: stage[0] -> stage[1] -> ... -> stage[N-1]
                             for (int si = 0; si < _stages.Length; si++)
@@ -1674,7 +1708,7 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
                                 {
                                     int outCh = Math.Max(2, renFmtInfo.Channels);
                                     int cL = Math.Clamp(_outChOffset, 0, outCh - 1);
-                                    int cR = Math.Clamp(_outChOffset + 1, 0, outCh - 1);
+                                    int cR = Math.Clamp(_outChR, 0, outCh - 1);
                                     for (int i = 0; i < chunk; i++)
                                     {
                                         int baseIdx = i * outCh;
@@ -1764,7 +1798,7 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
             int ch = Math.Max(1, fmt.Channels);
             int bytesPerSample = Math.Max(1, fmt.BitsPerSample / 8);
             int cL = Math.Clamp(_inChOffset, 0, ch - 1);
-            int cR = Math.Clamp(cL + 1 < ch ? cL + 1 : cL, 0, ch - 1);
+            int cR = Math.Clamp(_inChR < ch ? _inChR : cL, 0, ch - 1);
             byte* basePtr = (byte*)dataPtr;
             int blockAlign = fmt.BlockAlign > 0 ? fmt.BlockAlign : ch * bytesPerSample;
 
@@ -1807,14 +1841,9 @@ internal sealed unsafe partial class VstAudioEngine : IDisposable
 
                 case "StereoWidth":
                     {
-                        float width = Math.Clamp(1f + ((st.WetDry - 0.5f) * 2f), 0f, 2f);
-                        for (int i = 0; i < frames; i++)
-                        {
-                            float mid = 0.5f * (inL[i] + inR[i]);
-                            float side = 0.5f * (inL[i] - inR[i]) * width;
-                            outL[i] = mid + side;
-                            outR[i] = mid - side;
-                        }
+                        // Dedicated StereoWidth slider controls width in the post-stage pass without double-applying here
+                        Array.Copy(inL, outL, frames);
+                        Array.Copy(inR, outR, frames);
                         return;
                     }
 

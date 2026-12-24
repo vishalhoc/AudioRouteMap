@@ -431,6 +431,22 @@ public partial class MainWindow : Window
                         actionRes = await Task.Run(() => _config.SetMicListenMode(epId, enabled, tgtId, onBat));
                         break;
                     }
+                case "setKsSubunitVolume":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        uint lid = GetUInt(root, "localId");
+                        float levelDb = GetOptFiniteFloat(root, "levelDb") ?? float.NaN;
+                        actionRes = await Task.Run(() => _config.SetKsSubunitVolume(epId, lid, levelDb));
+                        break;
+                    }
+                case "setKsSubunitMute":
+                    {
+                        string epId = GetStr(root, "endpointId");
+                        uint lid = GetUInt(root, "localId");
+                        bool muted = GetOptBool(root, "muted") ?? false;
+                        actionRes = await Task.Run(() => _config.SetKsSubunitMute(epId, lid, muted));
+                        break;
+                    }
                 case "openTrayMixer":
                     Dispatcher.Invoke(_toggleTrayMixer);
                     return;
@@ -854,7 +870,7 @@ public partial class MainWindow : Window
                     WebView.CoreWebView2.PostWebMessageAsJson(resJson);
                 if (cmd != "restartAsAdmin" && (actionRes.Value.ok || cmd is "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor"))
                 {
-                    bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "setDefaultEndpoint" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor" or "setStartupEnabled" or "restartAudioService" or "browseVstFolder";
+                    bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "setDefaultEndpoint" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen" or "setKsSubunitVolume" or "setKsSubunitMute" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor" or "setStartupEnabled" or "restartAudioService" or "browseVstFolder";
                     bool clearCache = cmd is "reprobeAsio" or "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }

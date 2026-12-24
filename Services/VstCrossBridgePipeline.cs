@@ -17,6 +17,7 @@ internal sealed unsafe partial class VstAudioEngine
         private readonly float[][] _bufs;
         private int _writePos;
         private int _readPos;
+        private double _fracPos;
 
         public MultiChannelRing(int channels)
         {
@@ -75,7 +76,7 @@ internal sealed unsafe partial class VstAudioEngine
                 Interlocked.Increment(ref xruns);
             }
             double driftRatio = baseRatio * (1.0 + Math.Clamp((avail - targetFill) / (double)Math.Max(256, targetFill * 4.0), -0.0025, 0.0025));
-            double fracPos = 0.0;
+            double fracPos = _fracPos;
             int outCh = Math.Min(Channels, outs.Length);
 
             for (int i = 0; i < frames; i++)
@@ -108,6 +109,7 @@ internal sealed unsafe partial class VstAudioEngine
             }
 
             int consumed = Math.Min(avail, (int)fracPos);
+            _fracPos = Math.Clamp(fracPos - consumed, 0.0, 1.0);
             Volatile.Write(ref _readPos, _readPos + consumed);
             return consumed;
         }
@@ -122,7 +124,8 @@ internal sealed unsafe partial class VstAudioEngine
         DspStage st,
         float[][] inBufs, int inCount,
         float[][] procBufs, int outCount,
-        int frames, int sampleRate, bool isFinal)
+        int frames, int sampleRate, bool isFinal,
+        IntPtr[]? inPtrs = null, IntPtr[]? outPtrs = null)
     {
         if (frames <= 0 || inCount <= 0 || outCount <= 0) return;
         int ch = Math.Min(Math.Max(inCount, outCount), 8);
@@ -168,7 +171,7 @@ internal sealed unsafe partial class VstAudioEngine
         {
             if (st.Vst2.NumInputs > 2 || st.Vst2.NumOutputs > 2)
             {
-                PinAndRunVst2Multi(st.Vst2, inBufs, inCount, procBufs, outCount, frames);
+                RunVst2MultiPinned(st.Vst2, inPtrs, inCount, outPtrs, outCount, frames);
                 vstHandledExtra = true;
             }
             else
@@ -181,7 +184,7 @@ internal sealed unsafe partial class VstAudioEngine
         {
             if (st.Vst3.NumInputs > 2 || st.Vst3.NumOutputs > 2)
             {
-                PinAndRunVst3Multi(st.Vst3, inBufs, inCount, procBufs, outCount, frames);
+                RunVst3MultiPinned(st.Vst3, inPtrs, inCount, outPtrs, outCount, frames);
                 vstHandledExtra = true;
             }
             else
@@ -328,46 +331,28 @@ internal sealed unsafe partial class VstAudioEngine
         Volatile.Write(ref st.OutPeak, sOutPk > prevOut ? sOutPk : prevOut * 0.85f);
     }
 
-    private static void PinAndRunVst2Multi(Vst2Host host, float[][] inBufs, int inCount, float[][] outBufs, int outCount, int frames)
+    private static void RunVst2MultiPinned(Vst2Host host, IntPtr[]? preIn, int inCount, IntPtr[]? preOut, int outCount, int frames)
     {
-        int ic = Math.Clamp(inCount, 1, 8);
-        int oc = Math.Clamp(outCount, 1, 8);
-        GCHandle* inH = stackalloc GCHandle[ic];
-        GCHandle* outH = stackalloc GCHandle[oc];
+        if (preIn == null || preOut == null) return;
+        int ic = Math.Clamp(inCount, 1, Math.Min(8, preIn.Length));
+        int oc = Math.Clamp(outCount, 1, Math.Min(8, preOut.Length));
         float** inPtrs = stackalloc float*[ic];
         float** outPtrs = stackalloc float*[oc];
-        try
-        {
-            for (int c = 0; c < ic; c++) { inH[c] = GCHandle.Alloc(inBufs[c], GCHandleType.Pinned); inPtrs[c] = (float*)inH[c].AddrOfPinnedObject(); }
-            for (int c = 0; c < oc; c++) { outH[c] = GCHandle.Alloc(outBufs[c], GCHandleType.Pinned); outPtrs[c] = (float*)outH[c].AddrOfPinnedObject(); }
-            host.ProcessMulti(inPtrs, ic, outPtrs, oc, frames);
-        }
-        finally
-        {
-            for (int c = 0; c < ic; c++) if (inH[c].IsAllocated) inH[c].Free();
-            for (int c = 0; c < oc; c++) if (outH[c].IsAllocated) outH[c].Free();
-        }
+        for (int c = 0; c < ic; c++) inPtrs[c] = (float*)preIn[c];
+        for (int c = 0; c < oc; c++) outPtrs[c] = (float*)preOut[c];
+        host.ProcessMulti(inPtrs, ic, outPtrs, oc, frames);
     }
 
-    private static void PinAndRunVst3Multi(Vst3Host host, float[][] inBufs, int inCount, float[][] outBufs, int outCount, int frames)
+    private static void RunVst3MultiPinned(Vst3Host host, IntPtr[]? preIn, int inCount, IntPtr[]? preOut, int outCount, int frames)
     {
-        int ic = Math.Clamp(inCount, 1, 8);
-        int oc = Math.Clamp(outCount, 1, 8);
-        GCHandle* inH = stackalloc GCHandle[ic];
-        GCHandle* outH = stackalloc GCHandle[oc];
+        if (preIn == null || preOut == null) return;
+        int ic = Math.Clamp(inCount, 1, Math.Min(8, preIn.Length));
+        int oc = Math.Clamp(outCount, 1, Math.Min(8, preOut.Length));
         float** inPtrs = stackalloc float*[ic];
         float** outPtrs = stackalloc float*[oc];
-        try
-        {
-            for (int c = 0; c < ic; c++) { inH[c] = GCHandle.Alloc(inBufs[c], GCHandleType.Pinned); inPtrs[c] = (float*)inH[c].AddrOfPinnedObject(); }
-            for (int c = 0; c < oc; c++) { outH[c] = GCHandle.Alloc(outBufs[c], GCHandleType.Pinned); outPtrs[c] = (float*)outH[c].AddrOfPinnedObject(); }
-            host.ProcessMulti(inPtrs, ic, outPtrs, oc, frames);
-        }
-        finally
-        {
-            for (int c = 0; c < ic; c++) if (inH[c].IsAllocated) inH[c].Free();
-            for (int c = 0; c < oc; c++) if (outH[c].IsAllocated) outH[c].Free();
-        }
+        for (int c = 0; c < ic; c++) inPtrs[c] = (float*)preIn[c];
+        for (int c = 0; c < oc; c++) outPtrs[c] = (float*)preOut[c];
+        host.ProcessMulti(inPtrs, ic, outPtrs, oc, frames);
     }
 
     /// <summary>
@@ -399,6 +384,10 @@ internal sealed unsafe partial class VstAudioEngine
 
         private float[][] _workBufs = Array.Empty<float[]>();
         private float[][] _procBufs = Array.Empty<float[]>();
+        private GCHandle[] _workHandles = Array.Empty<GCHandle>();
+        private GCHandle[] _procHandles = Array.Empty<GCHandle>();
+        private IntPtr[] _workPtrs = Array.Empty<IntPtr>();
+        private IntPtr[] _procPtrs = Array.Empty<IntPtr>();
         private volatile bool _isRunning;
         private volatile bool _disposed;
         private int _sampleRate = DefaultSampleRate;
@@ -460,10 +449,18 @@ internal sealed unsafe partial class VstAudioEngine
                 int bufAlloc = Math.Max(_bufferFrames, 4096);
                 _workBufs = new float[_channels][];
                 _procBufs = new float[_channels][];
+                _workHandles = new GCHandle[_channels];
+                _procHandles = new GCHandle[_channels];
+                _workPtrs = new IntPtr[_channels];
+                _procPtrs = new IntPtr[_channels];
                 for (int c = 0; c < _channels; c++)
                 {
                     _workBufs[c] = new float[bufAlloc];
                     _procBufs[c] = new float[bufAlloc];
+                    _workHandles[c] = GCHandle.Alloc(_workBufs[c], GCHandleType.Pinned);
+                    _procHandles[c] = GCHandle.Alloc(_procBufs[c], GCHandleType.Pinned);
+                    _workPtrs[c] = _workHandles[c].AddrOfPinnedObject();
+                    _procPtrs[c] = _procHandles[c].AddrOfPinnedObject();
                 }
 
                 // Load VST2 / VST3 stages at output sample rate
@@ -609,7 +606,7 @@ internal sealed unsafe partial class VstAudioEngine
             _ring.PullResampled(_workBufs, frames, baseRatio, targetFill, ref _xruns);
 
             for (int si = 0; si < _stages.Length; si++)
-                ProcessStageMulti(_stages[si], _workBufs, _channels, _procBufs, _channels, frames, _sampleRate, si == _stages.Length - 1);
+                ProcessStageMulti(_stages[si], _workBufs, _channels, _procBufs, _channels, frames, _sampleRate, si == _stages.Length - 1, _workPtrs, _procPtrs);
 
             for (int c = 0; c < outs.Length; c++)
             {
@@ -630,8 +627,10 @@ internal sealed unsafe partial class VstAudioEngine
             IAudioCaptureClient? cap = null;
             IntPtr pFmt = IntPtr.Zero;
             IntPtr avrt = IntPtr.Zero;
+            bool timerBoosted = false;
             try
             {
+                timerBoosted = timeBeginPeriod(1) == 0;
                 uint mmIdx = 0;
                 avrt = AvSetMmThreadCharacteristicsW("Pro Audio", out mmIdx);
                 en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
@@ -713,6 +712,7 @@ internal sealed unsafe partial class VstAudioEngine
                 if (en != null) try { Marshal.ReleaseComObject(en); } catch (Exception ex) { AppLog.Trace("CrossBridge.RelEn", ex); }
                 if (pFmt != IntPtr.Zero) Marshal.FreeCoTaskMem(pFmt);
                 if (avrt != IntPtr.Zero) AvRevertMmThreadCharacteristics(avrt);
+                if (timerBoosted) timeEndPeriod(1);
             }
         }
 
@@ -724,8 +724,10 @@ internal sealed unsafe partial class VstAudioEngine
             IAudioRenderClient? ren = null;
             IntPtr pFmt = IntPtr.Zero;
             IntPtr avrt = IntPtr.Zero;
+            bool timerBoosted = false;
             try
             {
+                timerBoosted = timeBeginPeriod(1) == 0;
                 uint mmIdx = 0;
                 avrt = AvSetMmThreadCharacteristicsW("Pro Audio", out mmIdx);
                 en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
@@ -760,6 +762,7 @@ internal sealed unsafe partial class VstAudioEngine
                 while (!_stopEvt.IsSet && !_disposed)
                 {
                     sw.Restart();
+                    int framesProcessed = 0;
                     if (ac.GetCurrentPadding(out uint pad) == 0)
                     {
                         int need = (int)bufFrames - (int)pad;
@@ -770,7 +773,7 @@ internal sealed unsafe partial class VstAudioEngine
                             _ring.PullResampled(_workBufs, chunk, baseRatio, Math.Max((int)bufFrames, 1024), ref _xruns);
 
                             for (int si = 0; si < _stages.Length; si++)
-                                ProcessStageMulti(_stages[si], _workBufs, _channels, _procBufs, _channels, chunk, _sampleRate, si == _stages.Length - 1);
+                                ProcessStageMulti(_stages[si], _workBufs, _channels, _procBufs, _channels, chunk, _sampleRate, si == _stages.Length - 1, _workPtrs, _procPtrs);
 
                             if (ren.GetBuffer((uint)chunk, out IntPtr outPtr) != 0) break;
                             try
@@ -786,10 +789,16 @@ internal sealed unsafe partial class VstAudioEngine
                             }
                             finally { ren.ReleaseBuffer((uint)chunk, 0); }
                             need -= chunk;
+                            framesProcessed += chunk;
                         }
                     }
                     sw.Stop();
-                    _cpuPct = _cpuPct * 0.9 + Math.Clamp(sw.Elapsed.TotalMilliseconds * 5.0, 0, 100) * 0.1;
+                    if (framesProcessed > 0)
+                    {
+                        double blockMs = framesProcessed * 1000.0 / Math.Max(8000, _sampleRate);
+                        double pct = blockMs > 0 ? (sw.Elapsed.TotalMilliseconds / blockMs) * 100.0 : 0.0;
+                        _cpuPct = _cpuPct * 0.85 + Math.Clamp(pct, 0, 100) * 0.15;
+                    }
                     Thread.Sleep(2);
                 }
             }
@@ -808,6 +817,7 @@ internal sealed unsafe partial class VstAudioEngine
                 if (en != null) try { Marshal.ReleaseComObject(en); } catch (Exception ex) { AppLog.Trace("CrossBridge.RelEn", ex); }
                 if (pFmt != IntPtr.Zero) Marshal.FreeCoTaskMem(pFmt);
                 if (avrt != IntPtr.Zero) AvRevertMmThreadCharacteristics(avrt);
+                if (timerBoosted) timeEndPeriod(1);
             }
         }
 
@@ -948,9 +958,22 @@ internal sealed unsafe partial class VstAudioEngine
             _stopEvt.Set();
             _asioOut?.Dispose(); _asioOut = null;
             _asioIn?.Dispose(); _asioIn = null;
-            try { _wasapiThread?.Join(2000); } catch (Exception ex) { AppLog.Trace("CrossBridge.Join", ex); }
-            DisposeStages();
-            _stopEvt.Dispose();
+            bool joined = true;
+            if (_wasapiThread != null)
+            {
+                try { joined = _wasapiThread.Join(2500); } catch (Exception ex) { joined = false; AppLog.Trace("CrossBridge.Join", ex); }
+            }
+            if (joined)
+            {
+                DisposeStages();
+                foreach (var h in _workHandles) if (h.IsAllocated) h.Free();
+                foreach (var h in _procHandles) if (h.IsAllocated) h.Free();
+                _workHandles = Array.Empty<GCHandle>();
+                _procHandles = Array.Empty<GCHandle>();
+                _workPtrs = Array.Empty<IntPtr>();
+                _procPtrs = Array.Empty<IntPtr>();
+                _stopEvt.Dispose();
+            }
         }
     }
 

@@ -542,9 +542,12 @@ internal sealed unsafe class Vst3Host : IDisposable
                 ulong stereo = 0x3UL;
                 ulong* inArr = &stereo;
                 ulong* outArr = &stereo;
-                GetVtbl<SetBusArrangementsFn>(_processor, 3)(_processor, inBuses > 0 ? inArr : null, inBuses > 0 ? 1 : 0, outBuses > 0 ? outArr : null, outBuses > 0 ? 1 : 0);
-                inCount = inBuses > 0 ? 2 : 0;
-                outCount = 2;
+                int hrFallback = GetVtbl<SetBusArrangementsFn>(_processor, 3)(_processor, inBuses > 0 ? inArr : null, inBuses > 0 ? 1 : 0, outBuses > 0 ? outArr : null, outBuses > 0 ? 1 : 0);
+                if (hrFallback == 0)
+                {
+                    inCount = inBuses > 0 ? 2 : 0;
+                    outCount = 2;
+                }
             }
             NumInputs = Math.Max(0, inCount);
             NumOutputs = Math.Max(1, outCount);
@@ -571,6 +574,7 @@ internal sealed unsafe class Vst3Host : IDisposable
             GetVtbl<SetProcessingFn>(_processor, 8)(_processor, 1);
 
             _processFn = GetVtbl<ProcessFn>(_processor, 9);
+            _ctxBuf = Marshal.AllocHGlobal(Marshal.SizeOf<ProcessContext>());
             _inChPtrs = Marshal.AllocHGlobal(_busInChannels * IntPtr.Size);
             _outChPtrs = Marshal.AllocHGlobal(_busOutChannels * IntPtr.Size);
             _inBusBuf = Marshal.AllocHGlobal(Marshal.SizeOf<AudioBusBuffers>());
@@ -652,8 +656,7 @@ internal sealed unsafe class Vst3Host : IDisposable
             return;
         }
 
-        if (_ctxBuf == IntPtr.Zero)
-            _ctxBuf = Marshal.AllocHGlobal(Marshal.SizeOf<ProcessContext>());
+        if (_ctxBuf == IntPtr.Zero) return;
 
         var ctx = (ProcessContext*)_ctxBuf;
         ctx->State = (1u << 1) | (1u << 9) | (1u << 10); // kPlaying | kProjectTimeMusicValid | kTempoValid

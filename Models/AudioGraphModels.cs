@@ -111,7 +111,13 @@ public sealed class RouterStripInfo
     public string SourceDriverMode { get; set; } = "";
     public float GainDb { get; set; }
     public bool IsMuted { get; set; }
+    public bool IsSolo { get; set; }
+    public bool IsMono { get; set; }
+    public float Comp { get; set; }
+    public float Gate { get; set; }
     public float PeakLevel { get; set; }
+    public float PeakL { get; set; }
+    public float PeakR { get; set; }
     public List<string> RoutedBuses { get; set; } = new(); // e.g. A2, B2
 }
 
@@ -126,7 +132,12 @@ public sealed class RouterBusInfo
     public int SampleRate { get; set; }
     public float GainDb { get; set; }
     public bool IsMuted { get; set; }
+    public bool IsEqOn { get; set; }
+    public bool IsMono { get; set; }
+    public string BusMode { get; set; } = "normal"; // normal | Amix | Bmix
     public float PeakLevel { get; set; }
+    public float PeakL { get; set; }
+    public float PeakR { get; set; }
     public string TargetEndpointId { get; set; } = "";
     public string TargetKernelDeviceId { get; set; } = "";
 }
@@ -359,6 +370,7 @@ public sealed class TopologyPathInfo
     public List<TopologyEdgeInfo> Edges { get; set; } = new();
     public List<JackInfo> Jacks { get; set; } = new();
     public string KsNodeSummary { get; set; } = "";
+    public bool IsTruncated { get; set; }
 }
 
 public sealed class TopologyNodeInfo
@@ -377,6 +389,11 @@ public sealed class TopologyNodeInfo
     public List<string> ControlInterfaces { get; set; } = new();
     public string TopologyDeviceId { get; set; } = "";
     public float? HardwareVolumeDb { get; set; }
+    public float? HardwareVolumeMinDb { get; set; }
+    public float? HardwareVolumeMaxDb { get; set; }
+    public float? HardwareVolumeStepDb { get; set; }
+    public uint HardwareVolumeChannelCount { get; set; }
+    public List<float> HardwareChannelVolumesDb { get; set; } = new();
     public bool? HardwareMuted { get; set; }
     public bool? HardwareAgcEnabled { get; set; }
     public bool? HardwareLoudnessEnabled { get; set; }
@@ -550,6 +567,7 @@ public sealed class KernelDeviceInfo
     public string Manufacturer { get; set; } = "";
     public string ServiceName { get; set; } = "";
     public string DriverBinaryPath { get; set; } = "";
+    public bool DriverBinaryExists { get; set; }
     public string DriverBinaryVersion { get; set; } = "";
     public string DriverProvider { get; set; } = "";
     public string DriverVersion { get; set; } = "";

@@ -122,9 +122,13 @@ internal sealed class AudioGraphBuilder
                 ["Service"] = kd.ServiceName,
                 ["Driver"] = sysFile,
                 ["Version"] = kd.DriverVersion,
+                ["BinVer"] = kd.DriverBinaryVersion,
+                ["Class"] = kd.Class,
                 ["Provider"] = kd.DriverProvider,
                 ["Bus"] = kd.BusType,
-                ["Status"] = kd.Status
+                ["Status"] = kd.Status,
+                ["DriverMissing"] = (!string.IsNullOrEmpty(kd.DriverBinaryPath) && !kd.DriverBinaryExists) ? "true" : "false",
+                ["ConnEps"] = "0"
             };
             if (!string.IsNullOrEmpty(kd.DriverClassSubKey))
                 drvMetrics["ClassSubKey"] = kd.DriverClassSubKey;
@@ -132,6 +136,25 @@ internal sealed class AudioGraphBuilder
                 drvMetrics["PowerIdleSec"] = kd.PowerIdleConservationSec.Value.ToString();
             if (vbSrSetting != null)
                 drvMetrics["InternalSR"] = $"{vbSrSetting.Value} Hz";
+            if (kd.Bluetooth?.BatteryPercent.HasValue == true)
+                drvMetrics["BtBattery"] = $"{kd.Bluetooth.BatteryPercent.Value}%";
+            if (kd.Bluetooth?.IsConnected.HasValue == true)
+                drvMetrics["BtConnected"] = kd.Bluetooth.IsConnected.Value ? "true" : "false";
+
+            string drvBaseTitle = string.IsNullOrWhiteSpace(kd.FriendlyName) ? kd.ServiceName : kd.FriendlyName;
+            if (kd.Bluetooth != null && !string.IsNullOrWhiteSpace(kd.Bluetooth.ProfileName))
+            {
+                string btShortProf = kd.Bluetooth.ProfileName.Contains("A2DP", StringComparison.OrdinalIgnoreCase) ? "A2DP"
+                    : (kd.Bluetooth.ProfileName.Contains("AVRCP", StringComparison.OrdinalIgnoreCase) ? "AVRCP"
+                    : (kd.Bluetooth.ProfileName.Contains("HFP", StringComparison.OrdinalIgnoreCase) ? "HFP"
+                    : (kd.Bluetooth.ProfileName.Contains("HSP", StringComparison.OrdinalIgnoreCase) ? "HSP"
+                    : kd.Bluetooth.ProfileName.Split(' ')[0])));
+                if (!drvBaseTitle.Contains(btShortProf, StringComparison.OrdinalIgnoreCase))
+                    drvBaseTitle = $"{drvBaseTitle} · {btShortProf}";
+            }
+            string drvSub = string.IsNullOrWhiteSpace(sysFile)
+                ? $"No driver bound · {kd.Status}"
+                : $"{sysFile}{(string.IsNullOrWhiteSpace(kd.DriverVersion) ? "" : $" · v{kd.DriverVersion}")} · {kd.Status}";
 
             AddOrGetNode(new GraphNode
             {
@@ -140,8 +163,8 @@ internal sealed class AudioGraphBuilder
                 LayerName = "Kernel Drivers (.sys)",
                 Category = "Driver",
                 Flow = "Bidirectional",
-                Title = string.IsNullOrWhiteSpace(kd.FriendlyName) ? kd.ServiceName : kd.FriendlyName,
-                Subtitle = string.IsNullOrWhiteSpace(sysFile) ? kd.BusType : $"{sysFile} · v{kd.DriverVersion} · {kd.Status}",
+                Title = drvBaseTitle,
+                Subtitle = drvSub,
                 Badge = kd.IsVirtual ? "VIRTUAL" : kd.BusType,
                 State = kd.IsPresent ? (kd.IsVirtual ? "Virtual" : "Active") : "NotPresent",
                 RefType = "KernelDevice",
@@ -221,23 +244,65 @@ internal sealed class AudioGraphBuilder
             bool epHasOpenStream = epHasAudio || activeEpIds.Contains(ep.Id);
 
             var roles = new List<string>();
-            if (ep.IsDefaultConsole) roles.Add("Default");
-            if (ep.IsDefaultMultimedia) roles.Add("Media");
-            if (ep.IsDefaultCommunications) roles.Add("Comms");
+            if (ep.IsDefaultConsole) roles.Add("DEF");
+            if (ep.IsDefaultMultimedia && !ep.IsDefaultConsole) roles.Add("MEDIA");
+            if (ep.IsDefaultCommunications) roles.Add("COMMS");
+            string roleBadge = (ep.IsDefaultConsole && ep.IsDefaultMultimedia && ep.IsDefaultCommunications)
+                ? "ALL DEF"
+                : (roles.Count > 0 ? string.Join("/", roles) : ep.DataFlow.ToUpperInvariant());
 
-            string fmtText = ep.MixFormat != null
-                ? $"{ep.MixFormat.SampleRate / 1000.0:0.#}kHz/{ep.MixFormat.BitsPerSample}b/{ep.MixFormat.Channels}ch"
+            // Prefer real hardware DeviceFormat (e.g. 24b/16b/1ch) over audiodg's always-32f MixFormat
+            var dispFmt = ep.DeviceFormat ?? ep.MixFormat;
+            string fmtText = dispFmt != null
+                ? $"{dispFmt.SampleRate / 1000.0:0.#}k/{dispFmt.BitsPerSample}b/{dispFmt.Channels}ch"
                 : ep.FormFactor;
+            string mixNote = (ep.MixFormat != null && ep.DeviceFormat != null &&
+                (ep.MixFormat.SampleRate != ep.DeviceFormat.SampleRate || ep.MixFormat.Channels != ep.DeviceFormat.Channels))
+                ? $"Mix {ep.MixFormat.SampleRate / 1000.0:0.#}k/{ep.MixFormat.Channels}ch"
+                : "";
             string latText = ep.Latency != null
                 ? (ep.Latency.CurrentEnginePeriodMs > 0
                     ? $"{ep.Latency.CurrentEnginePeriodMs:0.##}ms ({ep.Latency.CurrentEnginePeriodFrames}f)"
                     : $"{ep.Latency.DefaultDevicePeriodMs:0.##}ms")
                 : "";
+            string dbFmt = ep.Volume != null
+                ? (Math.Abs(ep.Volume.MasterDb) < 0.05f ? "0dB" : $"{ep.Volume.MasterDb:0.#}dB")
+                : "";
             string volText = ep.Volume != null
-                ? (ep.Volume.IsMuted ? "MUTED" : $"Vol {Math.Round(ep.Volume.MasterScalar * 100)}% ({ep.Volume.MasterDb:0.#}dB)")
+                ? (ep.Volume.IsMuted ? "MUTED" : $"Vol {Math.Round(ep.Volume.MasterScalar * 100)}% ({dbFmt})")
                 : "";
 
-            string epSub = string.Join(" · ", new[] { fmtText, latText, volText }.Where(x => !string.IsNullOrEmpty(x)));
+            string epSub = string.Join(" · ", new[] { fmtText, latText, mixNote }.Where(x => !string.IsNullOrEmpty(x)));
+
+            var epMetrics = new Dictionary<string, string>
+            {
+                ["Flow"] = ep.DataFlow,
+                ["State"] = ep.State,
+                ["MixFormat"] = ep.MixFormat?.Summary ?? "",
+                ["DeviceFormat"] = ep.DeviceFormat?.Summary ?? "",
+                ["Period"] = latText,
+                ["MinPeriod"] = ep.Latency != null ? $"{ep.Latency.MinEnginePeriodMs:0.##} ms" : "",
+                ["Volume"] = volText,
+                ["VolPct"] = ep.Volume != null ? Math.Round(ep.Volume.MasterScalar * 100).ToString() : "",
+                ["VolDb"] = dbFmt,
+                ["Muted"] = ep.Volume?.IsMuted == true ? "true" : "false",
+                ["HasVolume"] = ep.Volume != null ? "true" : "false",
+                ["Peak"] = $"{FormatDbfs(epPeak)}",
+                ["SysFx"] = ep.DisableSysFx == true ? "Bypassed" : (ep.DisableSysFx == false ? "Enabled" : "Enabled (Default)"),
+                ["Spatial"] = ep.IsSpatialAudioAvailable == true ? "true" : (ep.IsSpatialAudioAvailable == false ? "false" : ""),
+                ["AllowExclusive"] = ep.AllowExclusiveMode ? "true" : "false",
+                ["ExclusivePriority"] = ep.ExclusiveModePriority ? "true" : "false",
+                ["ExclusiveInUse"] = ep.IsExclusiveInUse ? "true" : "false",
+                ["ExclusiveInUseBy"] = ep.ExclusiveInUseBy,
+                ["IsDefaultDevice"] = (ep.IsDefaultConsole || ep.IsDefaultMultimedia) ? "true" : "false",
+                ["IsDefaultComms"] = ep.IsDefaultCommunications ? "true" : "false",
+                ["SRC"] = ep.FormatResamplingActive ? "true" : "false"
+            };
+            if (ep.PeakMeter?.ChannelPeaks != null && ep.PeakMeter.ChannelPeaks.Count >= 2)
+            {
+                epMetrics["PeakL"] = ep.PeakMeter.ChannelPeaks[0].ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+                epMetrics["PeakR"] = ep.PeakMeter.ChannelPeaks[1].ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
+            }
 
             AddOrGetNode(new GraphNode
             {
@@ -248,35 +313,14 @@ internal sealed class AudioGraphBuilder
                 Flow = ep.DataFlow,
                 Title = ep.FriendlyName,
                 Subtitle = epSub,
-                Badge = roles.Count > 0 ? string.Join("/", roles) : ep.DataFlow.ToUpperInvariant(),
+                Badge = roleBadge,
                 State = ep.State,
                 IsActiveSignal = epHasOpenStream,
                 HasLiveAudio = epHasAudio,
                 PeakLevel = epPeak,
                 RefType = "Endpoint",
                 RefId = ep.Id,
-                Metrics = new Dictionary<string, string>
-                {
-                    ["Flow"] = ep.DataFlow,
-                    ["State"] = ep.State,
-                    ["MixFormat"] = ep.MixFormat?.Summary ?? "",
-                    ["DeviceFormat"] = ep.DeviceFormat?.Summary ?? "",
-                    ["Period"] = latText,
-                    ["MinPeriod"] = ep.Latency != null ? $"{ep.Latency.MinEnginePeriodMs:0.##} ms" : "",
-                    ["Volume"] = volText,
-                    ["Muted"] = ep.Volume?.IsMuted == true ? "true" : "false",
-                    ["HasVolume"] = ep.Volume != null ? "true" : "false",
-                    ["Peak"] = $"{FormatDbfs(epPeak)}",
-                    ["SysFx"] = ep.DisableSysFx == true ? "Bypassed" : (ep.DisableSysFx == false ? "Enabled" : "Enabled (Default)"),
-                    ["Spatial"] = ep.IsSpatialAudioAvailable == true ? "true" : (ep.IsSpatialAudioAvailable == false ? "false" : ""),
-                    ["AllowExclusive"] = ep.AllowExclusiveMode ? "true" : "false",
-                    ["ExclusivePriority"] = ep.ExclusiveModePriority ? "true" : "false",
-                    ["ExclusiveInUse"] = ep.IsExclusiveInUse ? "true" : "false",
-                    ["ExclusiveInUseBy"] = ep.ExclusiveInUseBy,
-                    ["IsDefaultDevice"] = (ep.IsDefaultConsole || ep.IsDefaultMultimedia) ? "true" : "false",
-                    ["IsDefaultComms"] = ep.IsDefaultCommunications ? "true" : "false",
-                    ["SRC"] = ep.FormatResamplingActive ? "true" : "false"
-                }
+                Metrics = epMetrics
             });
 
             // Layer 3: APO chain per endpoint (exact real endpoint state, never suppressed)
@@ -284,30 +328,55 @@ internal sealed class AudioGraphBuilder
             bool sinkDownstreamActive = epHasOpenStream;
             bool sinkDownstreamAudio = epHasAudio;
 
-            if (ep.ApoPipeline.Stages.Count > 0)
+            if (ep.ApoPipeline.Stages.Count > 0 || ep.HasVoiceClarityApo)
             {
-                var apoSummary = string.Join(" → ", ep.ApoPipeline.Stages.Select(s => $"{s.Stage.Split(' ')[0]}:{s.Apo.FriendlyName}"));
+                var stageTags = ep.ApoPipeline.Stages
+                    .Select(s => s.Stage.Split(' ')[0].ToUpperInvariant())
+                    .ToList();
+                if (ep.HasVoiceClarityApo && !stageTags.Contains("VC")) stageTags.Add("VC");
+                var distinctTags = stageTags.Distinct().ToList();
+                var apoSummary = ep.ApoPipeline.Stages.Count > 0
+                    ? string.Join(" → ", ep.ApoPipeline.Stages.Select(s => $"{s.Stage.Split(' ')[0]}:{s.Apo.FriendlyName}"))
+                    : "Windows 11 Voice Clarity APO";
                 string apoNodeId = $"apo:{ep.Id}";
                 bool apoBypassed = ep.DisableSysFx == true;
+                bool epIsActive = ep.State == "Active";
+                string epShortApo = ep.FriendlyName;
+                int apoParen = epShortApo.IndexOf(" (", StringComparison.Ordinal);
+                if (apoParen > 0) epShortApo = epShortApo[..apoParen].Trim();
+                int stageCnt = ep.ApoPipeline.Stages.Count + (ep.HasVoiceClarityApo && ep.ApoPipeline.Stages.Count == 0 ? 1 : 0);
+                string apoVendors = string.Join(" · ", ep.ApoPipeline.Stages
+                    .Select(s => s.Apo.CompanyName)
+                    .Where(c => !string.IsNullOrWhiteSpace(c))
+                    .Select(c => c.Replace("Corporation", "").Replace("Inc.", "").Replace("Ltd.", "").Replace("Co.,", "").Replace("Corp.", "").Trim(' ', ',', '.'))
+                    .Distinct()
+                    .Take(2));
+                string apoSub = $"{stageCnt} stage{(stageCnt == 1 ? "" : "s")} · {string.Join("/", distinctTags)}{(string.IsNullOrEmpty(apoVendors) ? "" : $" · {apoVendors}")}";
+                string apoBadge = !epIsActive ? "OFFLINE" : (apoBypassed ? "BYPASSED" : "ACTIVE FX");
                 AddOrGetNode(new GraphNode
                 {
                     Id = apoNodeId,
                     Layer = 3,
-                    LayerName = "APO / DSP Routers",
+                    LayerName = "APO / DSP / Plugins",
                     Category = "APO",
                     Flow = ep.DataFlow,
-                    Title = $"{ep.ApoPipeline.Stages.Count} APO Stage{(ep.ApoPipeline.Stages.Count == 1 ? "" : "s")}",
-                    Subtitle = apoSummary,
-                    Badge = apoBypassed ? "BYPASSED" : "ACTIVE FX",
-                    State = ep.State == "Active" ? (apoBypassed ? "Disabled" : "Active") : ep.State,
-                    IsActiveSignal = sinkDownstreamActive && !apoBypassed,
-                    HasLiveAudio = sinkDownstreamAudio && !apoBypassed,
-                    RefType = "Endpoint",
+                    Title = epShortApo,
+                    Subtitle = apoSub,
+                    Badge = apoBadge,
+                    State = epIsActive ? (apoBypassed ? "Disabled" : "Active") : ep.State,
+                    IsActiveSignal = epIsActive && sinkDownstreamActive && !apoBypassed,
+                    HasLiveAudio = epIsActive && sinkDownstreamAudio && !apoBypassed,
+                    RefType = "ApoPipeline",
                     RefId = ep.Id,
                     Metrics = new Dictionary<string, string>
                     {
+                        ["Endpoint"] = ep.FriendlyName,
+                        ["StageCount"] = stageCnt.ToString(),
+                        ["StageTypes"] = string.Join("/", distinctTags),
                         ["Stages"] = apoSummary,
-                        ["Bypassed"] = apoBypassed.ToString(),
+                        ["Bypassed"] = apoBypassed ? "true" : "false",
+                        ["VoiceClarity"] = ep.HasVoiceClarityApo ? "true" : "false",
+                        ["Offload"] = ep.HasOffloadApos ? "true" : "false",
                         ["Modes"] = string.Join(", ", ep.ApoPipeline.ProcessingModes)
                     }
                 });
@@ -320,16 +389,25 @@ internal sealed class AudioGraphBuilder
                 prevDownstreamId = apoNodeId;
             }
 
-            // Layer 4: KS Topology Node (include endpoint name + live KS subunit volume/mute so nodes are unambiguous)
+            // Layer 4: KS Topology Node (include all hardware volume subunits, jack status, offline honesty, and health diagnostics)
             string ksNodeId = $"ks:{ep.Id}";
-            var ksVolNode = ep.Topology.Nodes.FirstOrDefault(n => n.HardwareVolumeDb.HasValue);
-            var ksMuteNode = ep.Topology.Nodes.FirstOrDefault(n => n.HardwareMuted.HasValue);
-            string ksVolBit = ksVolNode?.HardwareVolumeDb != null ? $" · HW {ksVolNode.HardwareVolumeDb:0.#}dB" : "";
-            if (ksMuteNode?.HardwareMuted == true) ksVolBit += " [MUTED]";
+            var ksVolNodes = ep.Topology.Nodes.Where(n => n.HardwareVolumeDb.HasValue).ToList();
+            var ksMuteNodes = ep.Topology.Nodes.Where(n => n.HardwareMuted.HasValue).ToList();
+            bool anyHwMuted = ksMuteNodes.Any(n => n.HardwareMuted == true);
+            bool epActive = ep.State == "Active";
+            bool isVirtKs = ep.Topology.HardwareDeviceId.StartsWith("ROOT\\", StringComparison.OrdinalIgnoreCase);
 
-            string ksLabel = (!string.IsNullOrWhiteSpace(ep.Topology.KsNodeSummary)
-                ? ep.Topology.KsNodeSummary
-                : ep.JackSubTypeName) + ksVolBit;
+            string hwVolSummary = ksVolNodes.Count > 0
+                ? string.Join(" · ", ksVolNodes.Select(v =>
+                    $"{(string.IsNullOrWhiteSpace(v.Name) || v.Name.Equals("Volume", StringComparison.OrdinalIgnoreCase) ? "HW" : v.Name.Replace("Microphone ", "Mic ").Replace("Mic Volume", "Mic"))} {v.HardwareVolumeDb:+0.#;-0.#;0}dB"))
+                : "";
+            string ksVolBit = !string.IsNullOrEmpty(hwVolSummary) ? $" · {hwVolSummary}" : "";
+            if (anyHwMuted) ksVolBit += " [HW MUTE]";
+
+            string ksBaseLabel = ep.Topology.Nodes.Count == 0
+                ? (epActive ? "No KS parts exposed" : $"Unavailable ({ep.State})")
+                : (!string.IsNullOrWhiteSpace(ep.Topology.KsNodeSummary) ? ep.Topology.KsNodeSummary : ep.JackSubTypeName);
+            string ksLabel = ksBaseLabel + ksVolBit;
 
             var ksSubunits = ep.Topology.Nodes
                 .Where(n => n.PartType == "Subunit")
@@ -345,7 +423,7 @@ internal sealed class AudioGraphBuilder
                 ? ksPinType
                 : (string.Equals(shortEpName, ksPinType, StringComparison.OrdinalIgnoreCase)
                     ? ep.FriendlyName
-                    : $"{ksPinType} · {shortEpName}");
+                    : $"{shortEpName} · {ksPinType}");
 
             // If this Render endpoint is actively consumed by a live DSP router (e.g. Voicemeeter AUX -> A2/B2),
             // its real signal leaves through the DSP router buses — don't also light up a parallel "Direct KS Bridge -> ROOT" split.
@@ -354,7 +432,15 @@ internal sealed class AudioGraphBuilder
             bool ksActive = isRouterConsumed ? false : sinkDownstreamActive;
             bool ksAudio = isRouterConsumed ? false : sinkDownstreamAudio;
 
-            AddOrGetNode(new GraphNode
+            var firstJack = ep.Topology.Jacks.FirstOrDefault();
+            string jackSummary = firstJack != null
+                ? $"{firstJack.ConnectionType} · {firstJack.GeoLocation} ({(firstJack.IsConnected ? "Plugged" : "Unplugged")})"
+                : "";
+            string ksBadge = !epActive ? "OFFLINE"
+                : (anyHwMuted ? "HW MUTE"
+                : (isVirtKs ? $"VIRT {ep.Topology.Nodes.Count}p" : $"{ep.Topology.Nodes.Count}p"));
+
+            var ksNode = AddOrGetNode(new GraphNode
             {
                 Id = ksNodeId,
                 Layer = 4,
@@ -363,23 +449,49 @@ internal sealed class AudioGraphBuilder
                 Flow = ep.DataFlow,
                 Title = ksTitle,
                 Subtitle = ksLabel,
-                Badge = $"{ep.Topology.Nodes.Count} KS parts",
+                Badge = ksBadge,
                 State = ep.State,
                 IsActiveSignal = ksActive,
                 HasLiveAudio = ksAudio,
-                RefType = "Endpoint",
+                RefType = "KsTopology",
                 RefId = ep.Id,
                 Metrics = new Dictionary<string, string>
                 {
                     ["Endpoint"] = ep.FriendlyName,
                     ["PinType"] = ksPinType,
-                    ["KS Chain"] = ksLabel,
+                    ["KS Chain"] = ksBaseLabel,
                     ["Subunits"] = ksSubunits.Count > 0 ? string.Join(", ", ksSubunits) : "None",
                     ["Parts"] = ep.Topology.Nodes.Count.ToString(),
-                    ["Jacks"] = ep.Topology.Jacks.Count.ToString(),
+                    ["HwVol"] = hwVolSummary,
+                    ["HwMute"] = anyHwMuted ? "true" : "false",
+                    ["HwAgc"] = ep.Topology.Nodes.Any(n => n.HardwareAgcEnabled == true) ? "true" : "false",
+                    ["HwLoud"] = ep.Topology.Nodes.Any(n => n.HardwareLoudnessEnabled == true) ? "true" : "false",
+                    ["JackCount"] = ep.Topology.Jacks.Count.ToString(),
+                    ["JackSummary"] = jackSummary,
+                    ["JackColor"] = firstJack?.ColorHex ?? "",
+                    ["JackConnected"] = firstJack != null ? (firstJack.IsConnected ? "true" : "false") : "",
+                    ["IsVirtual"] = isVirtKs ? "true" : "false",
+                    ["ViaVm"] = isRouterConsumed ? "true" : "false",
+                    ["Truncated"] = ep.Topology.IsTruncated ? "true" : "false",
                     ["HardwareId"] = ep.Topology.HardwareDeviceId
                 }
             });
+
+            if (epActive && anyHwMuted && ep.Volume?.IsMuted != true)
+            {
+                ksNode.HealthIssues.Add($"Hidden hardware KS mute is ON while WASAPI endpoint '{ep.FriendlyName}' appears unmuted");
+                ksNode.HealthLevel = "error";
+            }
+            if (epActive && ep.Topology.Nodes.Count == 0)
+            {
+                ksNode.HealthIssues.Add($"Active endpoint '{ep.FriendlyName}' returned 0 KS topology parts");
+                if (ksNode.HealthLevel != "error") ksNode.HealthLevel = "warn";
+            }
+            if (ep.Topology.IsTruncated)
+            {
+                ksNode.HealthIssues.Add("KS topology graph hit traversal limit (80 parts / depth 28) — some subunits omitted");
+                if (ksNode.HealthLevel != "error") ksNode.HealthLevel = "warn";
+            }
 
             if (ep.DataFlow == "Render")
             {
@@ -869,7 +981,7 @@ internal sealed class AudioGraphBuilder
                 State = "Active",
                 IsActiveSignal = isActive,
                 HasLiveAudio = hubHasLive,
-                PeakLevel = Math.Max(effectivePeak, epPeak),
+                PeakLevel = epPeak > LiveSignalThreshold ? epPeak : effectivePeak,
                 RefType = "WasapiHub",
                 RefId = $"{sess.DataFlow}|{sess.EndpointId}",
                 Metrics = new Dictionary<string, string>
@@ -887,6 +999,9 @@ internal sealed class AudioGraphBuilder
                     ["AttachedApps"] = ""
                 }
             });
+            // Prefer real post-session-volume endpoint meter (matches Stage 2 dBFS exactly) instead of pre-vol session peaks!
+            if (epPeak > LiveSignalThreshold)
+                hubNode.PeakLevel = epPeak;
             // Accumulate honest per-hub app count, live count, attached app list, and process-wide legacy DLLs separately
             int prevApps = int.TryParse(hubNode.Metrics.GetValueOrDefault("AppCount"), out var pa) ? pa : 0;
             int prevLive = int.TryParse(hubNode.Metrics.GetValueOrDefault("LiveCount"), out var pl) ? pl : 0;
@@ -974,7 +1089,7 @@ internal sealed class AudioGraphBuilder
                                  !string.IsNullOrWhiteSpace(st.SourceEndpointId))
                     .ToList();
 
-                if (feedingStrips.Count == 0 && string.IsNullOrWhiteSpace(bus.TargetEndpointId))
+                if (feedingStrips.Count == 0 && (bus.Kind == "Virtual" || string.IsNullOrWhiteSpace(bus.TargetEndpointId)))
                     continue;
 
                 string busNodeId = $"vm:{router.ProcessId}:{bus.BusId}";
@@ -986,12 +1101,14 @@ internal sealed class AudioGraphBuilder
 
                 bool busSignal = !bus.IsMuted && busActive;
                 bool busLive = !bus.IsMuted && busHasAudio;
+                string busFlow = bus.Kind == "Virtual" ? "Capture" : "Render";
 
                 string stripNames = feedingStrips.Count > 0
                     ? string.Join(", ", feedingStrips.Select(s => s.Name.Replace("Voicemeeter ", "VM ")))
                     : "No Strips Routed";
                 string gainTxt = bus.IsMuted ? "MUTED" : $"{bus.GainDb:+0.#;-0.#;0}dB";
                 string peakTxt = busLive ? $" · {FormatDbfs(bus.PeakLevel)}" : "";
+                string stripCntTxt = feedingStrips.Count == 1 ? "1 strip" : $"{feedingStrips.Count} strips";
 
                 string busTargetShort = bus.DeviceName;
                 int btParen = busTargetShort.IndexOf(" (", StringComparison.Ordinal);
@@ -1011,12 +1128,12 @@ internal sealed class AudioGraphBuilder
                 {
                     Id = busNodeId,
                     Layer = 3,
-                    LayerName = "APO / DSP Routers",
+                    LayerName = "APO / DSP / Plugins",
                     Category = "RouterBus",
-                    Flow = "Render",
+                    Flow = busFlow,
                     Title = $"{router.Edition.Replace("Voicemeeter ", "VM ")} {bus.BusId} → {busTargetShort}",
-                    Subtitle = string.Join(" · ", new[] { shortMode, srTxt, gainTxt }.Where(x => !string.IsNullOrEmpty(x))) + peakTxt,
-                    Badge = string.IsNullOrWhiteSpace(bus.DriverMode) ? "DSP" : $"DSP {shortMode}",
+                    Subtitle = string.Join(" · ", new[] { srTxt, gainTxt, stripCntTxt }.Where(x => !string.IsNullOrEmpty(x))) + peakTxt,
+                    Badge = string.IsNullOrWhiteSpace(bus.DriverMode) ? "DSP" : shortMode,
                     State = bus.IsMuted ? "Disabled" : "Active",
                     IsActiveSignal = busSignal,
                     HasLiveAudio = busLive,
@@ -1027,12 +1144,17 @@ internal sealed class AudioGraphBuilder
                     {
                         ["Router"] = $"{router.Edition} (PID {router.ProcessId})",
                         ["Bus"] = bus.BusId,
+                        ["Kind"] = bus.Kind,
                         ["Target"] = bus.DeviceName,
                         ["DriverMode"] = bus.DriverMode,
                         ["SampleRate"] = bus.SampleRate > 0 ? $"{bus.SampleRate} Hz" : "",
-                        ["Gain"] = $"{bus.GainDb} dB",
-                        ["Muted"] = bus.IsMuted.ToString(),
+                        ["Gain"] = $"{bus.GainDb:+0.#;-0.#;0} dB",
+                        ["GainDb"] = bus.GainDb.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture),
+                        ["Muted"] = bus.IsMuted ? "true" : "false",
                         ["Peak"] = FormatDbfs(bus.PeakLevel),
+                        ["PeakL"] = bus.PeakL.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture),
+                        ["PeakR"] = bus.PeakR.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture),
+                        ["StripCount"] = feedingStrips.Count.ToString(),
                         ["Inputs"] = stripNames
                     }
                 });
@@ -1293,6 +1415,7 @@ internal sealed class AudioGraphBuilder
                     metrics["SampleRate"] = $"{rt!.SampleRate} Hz";
                     metrics["Latency"] = $"{rt.LatencyMs:0.#} ms ({rt.BufferFrames}f)";
                     metrics["CPU"] = $"{rt.CpuPct:0.##}%";
+                    metrics["Xruns"] = rt.Xruns.ToString();
                 }
                 if (!string.IsNullOrWhiteSpace(rt?.Error))
                     metrics["EngineError"] = rt!.Error;
@@ -1344,8 +1467,15 @@ internal sealed class AudioGraphBuilder
                     return "";
                 }
 
-                string inChTag = $"Ch {p.InputChannelOffset + 1}-{p.InputChannelOffset + 2}";
-                string outChTag = $"Ch {p.OutputChannelOffset + 1}-{p.OutputChannelOffset + 2}";
+                static string FormatPluginChTag(int count, int offset, List<int>? map)
+                {
+                    int n = Math.Clamp(count > 0 ? count : 2, 1, 8);
+                    if (map != null && map.Count > 0)
+                        return $"Ch {string.Join(",", map.Take(n).Select(c => c + 1))}";
+                    return n == 1 ? $"Ch {offset + 1}" : $"Ch {offset + 1}-{offset + n}";
+                }
+                string inChTag = FormatPluginChTag(p.InputChannels, p.InputChannelOffset, p.InputChannelMap);
+                string outChTag = FormatPluginChTag(p.OutputChannels, p.OutputChannelOffset, p.OutputChannelMap);
                 string srcGraphId = ResolveGraphNodeId(p.InputSourceId, nodesById);
                 if (!string.IsNullOrEmpty(srcGraphId))
                 {
@@ -1468,14 +1598,20 @@ internal sealed class AudioGraphBuilder
             // 1. Real Sample Rate Conversion (only when Mix SR actually differs from Device SR;
             //    32-bit float mix -> 24/16-bit PCM device at the same SR is normal Windows mixer behavior)
             bool realSrc = ep.MixFormat != null && ep.DeviceFormat != null && ep.MixFormat.SampleRate != ep.DeviceFormat.SampleRate;
+            bool chMismatch = ep.MixFormat != null && ep.DeviceFormat != null && ep.MixFormat.Channels != ep.DeviceFormat.Channels;
             ep.AudiodgBypassStatus = ep.IsExclusiveInUse
                 ? $"Bypassed (Exclusive/KS{(string.IsNullOrWhiteSpace(ep.ExclusiveInUseBy) ? "" : $": {ep.ExclusiveInUseBy}")})"
-                : (realSrc ? "Shared Mixer + SRC Active" : "Shared Mixer (Bit-Exact SR)");
+                : ((realSrc || chMismatch) ? "Shared Mixer + SRC Active" : "Shared Mixer (Bit-Exact SR)");
 
             if (realSrc)
             {
                 NodeIssue(epNodeId, "warn",
                     $"SRC active: Mix {ep.MixFormat!.SampleRate} Hz ≠ Device {ep.DeviceFormat!.SampleRate} Hz (software resampling)");
+            }
+            if (chMismatch)
+            {
+                NodeIssue(epNodeId, "warn",
+                    $"Channel mismatch: Mix {ep.MixFormat!.Channels}ch ≠ Device {ep.DeviceFormat!.Channels}ch (software up/downmix)");
             }
 
             // 1b. Windows 11 Voice Clarity / Offload / Composite APOs active while Disable_SysFx != 1
@@ -1552,10 +1688,17 @@ internal sealed class AudioGraphBuilder
                 $"Internal SR {agg.InternalSr} Hz ≠ {agg.Count} connected endpoint{(agg.Count == 1 ? "" : "s")} ({ratesStr})");
         }
 
-        // B. Kernel driver checks (problem codes + active driver idle sleep > 0s)
+        // B. Kernel driver checks (problem codes, missing .sys, connected endpoint count, active driver idle sleep > 0s)
         foreach (var kd in snap.KernelDevices)
         {
             string drvId = $"drv:{kd.InstanceId}";
+            if (nodesById.TryGetValue(drvId, out var dNode))
+                dNode.Metrics["ConnEps"] = kd.ConnectedEndpointIds.Count.ToString();
+
+            if (kd.IsPresent && !string.IsNullOrEmpty(kd.DriverBinaryPath) && !kd.DriverBinaryExists)
+            {
+                NodeIssue(drvId, "error", $"Missing kernel driver binary: {kd.DriverBinaryPath}");
+            }
             if (kd.ProblemCode > 0 || kd.Status.StartsWith("Problem", StringComparison.OrdinalIgnoreCase))
             {
                 NodeIssue(drvId, "error", $"Driver problem (code {kd.ProblemCode}): {kd.Status}");

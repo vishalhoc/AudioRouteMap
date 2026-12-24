@@ -124,8 +124,7 @@ internal static class VstPluginService
             }
             else if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase))
             {
-                // Keep DLLs inside dedicated VST directories
-                if (dir.Contains("VST", StringComparison.OrdinalIgnoreCase) && seen.Add(file))
+                if (seen.Add(file))
                     found.Add(CreatePluginEntry(file, Path.GetFileNameWithoutExtension(file), "VST2"));
             }
         }

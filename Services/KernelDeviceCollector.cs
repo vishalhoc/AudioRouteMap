@@ -94,6 +94,15 @@ internal sealed class KernelDeviceCollector
         string service = instKey.GetValue("Service")?.ToString() ?? "";
         string devClass = instKey.GetValue("Class")?.ToString() ?? "";
         string classGuid = instKey.GetValue("ClassGUID")?.ToString() ?? "";
+        if (string.IsNullOrWhiteSpace(devClass) && !string.IsNullOrWhiteSpace(classGuid))
+        {
+            try
+            {
+                using var clsKey = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Control\Class\{classGuid}");
+                devClass = clsKey?.GetValue("Class")?.ToString() ?? "";
+            }
+            catch (Exception ex) { AppLog.Trace("KernelDeviceCollector.Class", ex); }
+        }
         string driverKeyRel = instKey.GetValue("Driver")?.ToString() ?? "";
         string locationInfo = CleanInfString(instKey.GetValue("LocationInformation")?.ToString() ?? "");
         string pdoName = instKey.GetValue("PhysicalDeviceObjectName")?.ToString() ?? "";
@@ -106,10 +115,16 @@ internal sealed class KernelDeviceCollector
         bool isVirtual = busType == "ROOT" || busType == "SWD" ||
                          instanceId.Contains("UNNAMED_DEVICE", StringComparison.OrdinalIgnoreCase);
 
+        string cleanedFriendly = !string.IsNullOrWhiteSpace(friendly) ? friendly : rawDesc;
+        if (busType is "BTHENUM" or "BTHLE" or "BTHLEDEVICE" &&
+            cleanedFriendly.StartsWith('(') && cleanedFriendly.EndsWith(')') && cleanedFriendly.Length > 2)
+        {
+            cleanedFriendly = cleanedFriendly[1..^1].Trim();
+        }
         var info = new KernelDeviceInfo
         {
             InstanceId = instanceId,
-            FriendlyName = !string.IsNullOrWhiteSpace(friendly) ? friendly : rawDesc,
+            FriendlyName = cleanedFriendly,
             DeviceDesc = rawDesc,
             Class = devClass,
             ClassGuid = classGuid,
@@ -191,7 +206,8 @@ internal sealed class KernelDeviceCollector
             {
                 string resolved = ResolveSystemPath(imagePath);
                 info.DriverBinaryPath = resolved;
-                if (File.Exists(resolved))
+                info.DriverBinaryExists = File.Exists(resolved);
+                if (info.DriverBinaryExists)
                 {
                     try
                     {
@@ -306,9 +322,8 @@ internal sealed class KernelDeviceCollector
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
         int semi = raw.LastIndexOf(';');
-        if (semi >= 0 && raw.StartsWith('@'))
-            return raw[(semi + 1)..].Trim();
-        return raw.Trim();
+        string cleaned = (semi >= 0 && raw.StartsWith('@')) ? raw[(semi + 1)..].Trim() : raw.Trim();
+        return cleaned;
     }
 
     private static string ResolveSystemPath(string raw)
