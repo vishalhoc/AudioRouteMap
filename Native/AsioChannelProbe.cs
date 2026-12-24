@@ -24,6 +24,9 @@ internal sealed class AsioDriverProbeResult
     public int MinBuffer { get; set; }
     public int MaxBuffer { get; set; }
     public int PreferredBuffer { get; set; }
+    public int InputLatencyFrames { get; set; }
+    public int OutputLatencyFrames { get; set; }
+    public string SampleTypeName { get; set; } = "";
     public string Error { get; set; } = "";
     public List<AsioChannelDescriptor> Channels { get; set; } = new();
 }
@@ -68,6 +71,9 @@ internal static unsafe class AsioChannelProbe
     private delegate int GetChannelsFn(IntPtr self, out int numInputChannels, out int numOutputChannels);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetLatenciesFn(IntPtr self, out int inputLatency, out int outputLatency);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetBufferSizeFn(IntPtr self, out int minSize, out int maxSize, out int preferredSize, out int granularity);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -84,6 +90,11 @@ internal static unsafe class AsioChannelProbe
 
     private static readonly Dictionary<string, AsioDriverProbeResult> _cache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object _cacheLock = new();
+
+    public static void ClearCache()
+    {
+        lock (_cacheLock) _cache.Clear();
+    }
 
     public static AsioDriverProbeResult ProbeCached(string clsidStr)
     {
@@ -152,6 +163,16 @@ internal static unsafe class AsioChannelProbe
                 }
                 catch (Exception ex) { AppLog.Trace("AsioChannelProbe#2", ex); }
 
+                try
+                {
+                    if (GetVtbl<GetLatenciesFn>(pAsio, 10)(pAsio, out int inLat, out int outLat) == 0)
+                    {
+                        result.InputLatencyFrames = Math.Max(0, inLat);
+                        result.OutputLatencyFrames = Math.Max(0, outLat);
+                    }
+                }
+                catch (Exception ex) { AppLog.Trace("AsioChannelProbe#Lat", ex); }
+
                 var getInfo = GetVtbl<GetChannelInfoFn>(pAsio, 18);
                 for (int i = 0; i < result.InputChannels; i++)
                 {
@@ -165,6 +186,8 @@ internal static unsafe class AsioChannelProbe
                     if (getInfo(pAsio, ref info) == 0)
                         result.Channels.Add(ToDesc(info, false));
                 }
+                if (result.Channels.Count > 0)
+                    result.SampleTypeName = DecodeSampleType(result.Channels[0].SampleType);
                 result.Ok = true;
             }
             catch (Exception ex)
@@ -192,6 +215,21 @@ internal static unsafe class AsioChannelProbe
         }
         return result;
     }
+
+    private static string DecodeSampleType(int st) => st switch
+    {
+        0 => "Int16MSB",
+        1 => "Int24MSB",
+        2 => "Int32MSB",
+        3 => "Float32MSB",
+        4 => "Float64MSB",
+        16 => "Int16LSB",
+        17 => "Int24LSB",
+        18 => "Int32LSB",
+        19 => "Float32LSB",
+        20 => "Float64LSB",
+        _ => st > 0 ? $"Type({st})" : ""
+    };
 
     private static AsioChannelDescriptor ToDesc(AsioChannelInfo info, bool isInput)
     {

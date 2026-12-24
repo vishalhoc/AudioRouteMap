@@ -524,6 +524,12 @@ public sealed class AsioDriverInfo
     public int OutputChannels { get; set; }
     public double SampleRate { get; set; }
     public int BufferSize { get; set; }
+    public int MinBuffer { get; set; }
+    public int MaxBuffer { get; set; }
+    public int InputLatencyFrames { get; set; }
+    public int OutputLatencyFrames { get; set; }
+    public string SampleTypeName { get; set; } = "";
+    public string ProbeError { get; set; } = "";
     public string MappedEndpointId { get; set; } = "";
     public string MappedCaptureEndpointId { get; set; } = "";
     public List<string> InputChannelNames { get; set; } = new();

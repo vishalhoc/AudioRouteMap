@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Principal;
 using AudioRouteMap.Models;
+using AudioRouteMap.Native;
 
 namespace AudioRouteMap.Services;
 
@@ -28,6 +29,7 @@ internal sealed class AudioSnapshotCoordinator
         {
             _apoCollector.ClearCache();
             _coreAudioCollector.ClearStaticCache();
+            AsioChannelProbe.ClearCache();
         }
     }
 

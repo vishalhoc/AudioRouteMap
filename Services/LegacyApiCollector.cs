@@ -254,12 +254,15 @@ internal sealed class LegacyApiCollector
                 string key = name + "|" + clsid;
                 if (byKey.TryGetValue(key, out var existing))
                 {
-                    if (!existing.Bitness.Contains(bitLabel, StringComparison.OrdinalIgnoreCase))
+                    // Only append bitness if the DLL for that architecture actually exists on disk
+                    string archDll = ResolveAsioDllForArch(clsid, bitLabel == "x86");
+                    bool archExists = !string.IsNullOrWhiteSpace(archDll) && File.Exists(archDll);
+                    if (archExists && !existing.Bitness.Contains(bitLabel, StringComparison.OrdinalIgnoreCase))
                         existing.Bitness = string.IsNullOrEmpty(existing.Bitness) ? bitLabel : $"{existing.Bitness}+{bitLabel}";
-                    if (string.IsNullOrEmpty(existing.DllPath))
+                    if (string.IsNullOrEmpty(existing.DllPath) && !string.IsNullOrEmpty(archDll))
                     {
-                        existing.DllPath = ResolveAsioDll(clsid);
-                        existing.DriverExists = !string.IsNullOrWhiteSpace(existing.DllPath) && File.Exists(existing.DllPath);
+                        existing.DllPath = archDll;
+                        existing.DriverExists = archExists;
                     }
                     continue;
                 }
@@ -382,6 +385,12 @@ internal sealed class LegacyApiCollector
                     OutputChannels = probe?.OutputChannels ?? 0,
                     SampleRate = probe?.SampleRate ?? 0,
                     BufferSize = probe?.PreferredBuffer ?? 0,
+                    MinBuffer = probe?.MinBuffer ?? 0,
+                    MaxBuffer = probe?.MaxBuffer ?? 0,
+                    InputLatencyFrames = probe?.InputLatencyFrames ?? 0,
+                    OutputLatencyFrames = probe?.OutputLatencyFrames ?? 0,
+                    SampleTypeName = probe?.SampleTypeName ?? "",
+                    ProbeError = probe != null && !probe.Ok ? probe.Error : "",
                     MappedEndpointId = mappedEp,
                     MappedCaptureEndpointId = mappedCapEp,
                     InputChannelNames = probe?.Channels.Where(c => c.IsInput).Select(c => c.Name).ToList() ?? new(),
@@ -394,6 +403,17 @@ internal sealed class LegacyApiCollector
             }
         }
         return list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static string ResolveAsioDllForArch(string clsid, bool isWow64)
+    {
+        if (string.IsNullOrWhiteSpace(clsid)) return "";
+        string path = isWow64
+            ? $@"SOFTWARE\Classes\WOW6432Node\CLSID\{clsid}\InprocServer32"
+            : $@"SOFTWARE\Classes\CLSID\{clsid}\InprocServer32";
+        using var k = Registry.LocalMachine.OpenSubKey(path);
+        string? v = k?.GetValue(null)?.ToString();
+        return !string.IsNullOrWhiteSpace(v) ? Environment.ExpandEnvironmentVariables(v.Trim('"')) : "";
     }
 
     private static string ResolveAsioDll(string clsid)

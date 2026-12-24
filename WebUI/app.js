@@ -3,7 +3,7 @@
 
   const LAYER_META = [
     { layer: 0, title: '0 · Applications', sub: 'Apps & Sessions (Start / End)', tip: 'Running Windows processes with active or recent audio sessions (volume, mute, peak meter, loaded audio DLLs).' },
-    { layer: 1, title: '1 · Client APIs', sub: 'WASAPI · MME · DSound · ASIO', tip: 'Audio APIs used by apps: WASAPI (modern), MME waveOut/waveIn (winmm.dll), DirectSound (dsound.dll), ASIO, and MIDI.' },
+    { layer: 1, title: '1 · Client APIs', sub: 'WASAPI · ASIO · MME · DS · MIDI', tip: 'Audio APIs used by apps: WASAPI (modern), ASIO, MME waveOut/waveIn (winmm.dll), DirectSound (dsound.dll), and MIDI.' },
     { layer: 2, title: '2 · WASAPI Engine', sub: 'audiodg.exe Mixer · Vol · SRC', tip: 'Windows Audio Engine (audiodg.exe) endpoints: Mix Format, Hardware Device Format, Engine Period latency (ms/frames), and Master Volume. Bypassed in Exclusive/ASIO mode.' },
     { layer: 3, title: '3 · APO / DSP / Plugins', sub: 'Effects · Voicemeeter · VST', tip: 'Audio Processing Objects (SFX→MFX→EFX), live DSP Routers (Voicemeeter), and opt-in VST2/VST3 / DSP Plugin Playground nodes.' },
     { layer: 4, title: '4 · KS Topology', sub: 'DAC/ADC · Pins · HW Vol/Mute', tip: 'Kernel Streaming topology inside the driver: Streaming pins, DAC/ADC, Hardware Volume/Mute, AGC, Loudness, Sum, Mux, and PeakMeter.' },
@@ -55,6 +55,8 @@
     epSort: { col: 'name', dir: 1 },
     lastTabSig: {},
     appFilter: 'all', // all | live | muted | out | in
+    apiFilter: 'all', // all | wasapi | asio | mme | ds | midi
+    legacyHideUnmapped: false,
     peakHolds: new Map(),
     soloSessionBackup: null,
     duckOptOutPids: new Set()
@@ -1449,6 +1451,14 @@
           else if (state.appFilter === 'out' && n.flow !== 'Render') passes = false;
           else if (state.appFilter === 'in' && n.flow !== 'Capture') passes = false;
         }
+        // Stage 1 quick filter pills (All / WASAPI / ASIO / MME / DS / MIDI)
+        if (passes && n.layer === 1 && state.apiFilter !== 'all') {
+          if (state.apiFilter === 'wasapi' && n.category !== 'WASAPI') passes = false;
+          else if (state.apiFilter === 'asio' && n.category !== 'ASIO') passes = false;
+          else if (state.apiFilter === 'mme' && n.category !== 'MME') passes = false;
+          else if (state.apiFilter === 'ds' && n.category !== 'DirectSound') passes = false;
+          else if (state.apiFilter === 'midi' && n.category !== 'MIDI') passes = false;
+        }
       }
       if (passes) {
         allowed.add(n.id);
@@ -1872,13 +1882,26 @@
         const onlyPinnedHalves = !basePinned && !n.isActiveSignal && !n._revealedForWire &&
           (state.flowFilter === 'activeSignal' || !state.showAsio) && (inPinned || outPinned);
 
+        const shortAsioTitle = (n.title || '').replace(/^Voicemeeter\s+/i, 'VM ');
+        const srTxt = n.metrics?.SampleRate ? `${(parseFloat(n.metrics.SampleRate) / 1000).toFixed(1).replace(/\.0$/, '')}kHz` : '';
+        const bufTxt = n.metrics?.Buffer ? `${parseInt(n.metrics.Buffer, 10)}f` : '';
+        const latTxt = n.metrics?.LatencyMs ? `(${n.metrics.LatencyMs})` : '';
+        const stTxt = n.metrics?.SampleType || '';
+        const mkSplitSub = (dirLbl, cnt) => [
+          `${cnt}ch ${dirLbl}`,
+          srTxt,
+          [bufTxt, latTxt].filter(Boolean).join(' '),
+          stTxt
+        ].filter(Boolean).join(' · ');
+
         if (inNames.length && !inHidden && (!onlyPinnedHalves || inPinned)) {
           asioInIdMap.set(n.id, inCardId);
           splitNodes.push({
             ...n,
             id: inCardId,
             flow: 'Capture',
-            title: `${n.title} · IN`,
+            title: `${shortAsioTitle} · IN`,
+            subtitle: mkSplitSub('IN', inNames.length),
             badge: `IN ${inNames.length}ch`,
             _asioDir: 'in',
             _asioBaseId: n.id,
@@ -1891,7 +1914,8 @@
             ...n,
             id: outCardId,
             flow: 'Render',
-            title: `${n.title} · OUT`,
+            title: `${shortAsioTitle} · OUT`,
+            subtitle: mkSplitSub('OUT', outNames.length),
             badge: `OUT ${outNames.length}ch`,
             _asioDir: 'out',
             _asioBaseId: n.id,
@@ -2123,7 +2147,7 @@
       const rt = rtStates[p.id] || {};
       return `${p.id}:${p.inputChannels || 2}x${p.outputChannels || 2}:${rt.numInputs || 0}x${rt.numOutputs || 0}:${(p.inputChannelMap || []).join('.')}:${(p.outputChannelMap || []).join('.')}:${p.inputChannelOffset || 0}-${p.outputChannelOffset || 0}:${p.swapInputLR ? 1 : 0}${p.swapOutputLR ? 1 : 0}${p.monoSumInput ? 1 : 0}${p.invertPhaseL ? 1 : 0}${p.invertPhaseR ? 1 : 0}${p.dcBlockEnabled ? 1 : 0}${p.softClipEnabled !== false ? 1 : 0}:${p.inputSourceId || ''}>${p.outputTargetId || ''}`;
     }).join(';');
-    const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${pinSig}|${hidSig}|${expAsioSig}|${vmInsSig}|${ordSig}|${wfSig}|${plugSig}|${state.openDefMenuEpId || ''}|${state.appFilter}|${state.soloSessionBackup?.soloKey || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}:${n._asioChannels?.length || 0}:${n._revealedForWire ? 1 : 0}:${n.metrics?.PeakR !== undefined ? 2 : 1}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
+    const layoutSig = `${state.selectedNodeId || ''}|${state.selectedGroupItemId || ''}|${selDigest}|${multiSig}|${pinSig}|${hidSig}|${expAsioSig}|${vmInsSig}|${ordSig}|${wfSig}|${plugSig}|${state.openDefMenuEpId || ''}|${state.appFilter}|${state.apiFilter}|${state.soloSessionBackup?.soloKey || ''}|${state.groupApps}|${state.groupByApp}|${state.groupDevices}|${state.hideSystemSounds}|${state.snapshot?.plugins?.enabled ? 1 : 0}|${nodes.map(n => `${n.id}:${n.healthLevel || ''}:${n._groupedItems?.length || 0}:${n._asioChannels?.length || 0}:${n._revealedForWire ? 1 : 0}:${n.metrics?.PeakR !== undefined ? 2 : 1}`).join(',')}|${edges.map(e => `${e.id}:${e.healthLevel || ''}`).join(',')}`;
     // Cap nodeLabelsCache so long sessions stay lean
     const labelKeys = Object.keys(state.nodeLabelsCache);
     if (labelKeys.length > 250) {
@@ -2310,6 +2334,23 @@
 
     sortLayerByNeighbors(1, adj.fwd);
     sortLayerByNeighbors(0, adj.fwd);
+    // Pass 2: refine Layer 1 using BOTH Layer 0 (apps) and Layer 2 (endpoints) neighbors to minimize diagonal wire crossings!
+    if (layers[1].length > 1) {
+      layers[1].sort((a, b) => {
+        if (state.flowFilter === 'all' && flowRank(a.flow) !== flowRank(b.flow))
+          return flowRank(a.flow) - flowRank(b.flow);
+        const avgBoth = (node) => {
+          const ns = [...(adj.rev.get(node.id) || []), ...(adj.fwd.get(node.id) || [])];
+          const vals = ns.map(id => yOrder.get(id)).filter(v => v !== undefined);
+          if (vals.length === 0) return yOrder.get(node.id) ?? 999999;
+          return vals.reduce((s, x) => s + x, 0) / vals.length;
+        };
+        const da = avgBoth(a), db = avgBoth(b);
+        if (da !== db) return da - db;
+        return a.title.localeCompare(b.title);
+      });
+      layers[1].forEach((n, idx) => yOrder.set(n.id, idx * 96));
+    }
     sortLayerByNeighbors(3, adj.rev);
     sortLayerByNeighbors(4, adj.rev);
     sortLayerByNeighbors(5, adj.rev);
@@ -2345,7 +2386,7 @@
       for (const n of layers[l]) {
         if (prevFlow === 'Render' && n.flow === 'Capture') y += 22;
         prevFlow = n.flow;
-        const hasMeter = n.category === 'App' || n.category.startsWith('Endpoint') || n.category === 'RouterBus' || n.category === 'Plugin';
+        const hasMeter = n.category === 'App' || n.category === 'WASAPI' || n.category.startsWith('Endpoint') || n.category === 'RouterBus' || n.category === 'Plugin';
         const isStereoApp = n.category === 'App' && n.metrics?.PeakR !== undefined;
         const hasWinTitle = n.category === 'App' && !!n.metrics?.WindowTitle;
         let h;
@@ -2368,6 +2409,14 @@
       { id: 'out', lbl: 'Out' },
       { id: 'in', lbl: 'In' }
     ];
+    const apiFilterPills = [
+      { id: 'all', lbl: 'All' },
+      { id: 'wasapi', lbl: 'WASAPI' },
+      { id: 'asio', lbl: 'ASIO' },
+      { id: 'mme', lbl: 'MME' },
+      { id: 'ds', lbl: 'DS' },
+      { id: 'midi', lbl: 'MIDI' }
+    ];
     const soloBannerHtml = state.soloSessionBackup
       ? `<button type="button" class="lane-solo-pill" data-clear-solo="1" data-tip="Click to turn Solo OFF and restore previous mute states">SOLO ×</button>`
       : '';
@@ -2379,8 +2428,10 @@
         : '';
       const filterBar = m.layer === 0
         ? `<div class="lane-app-filters">${appFilterPills.map(fp => `<button type="button" class="lane-fp ${state.appFilter === fp.id ? 'active' : ''}" data-app-filter="${fp.id}">${fp.lbl}</button>`).join('')}${soloBannerHtml}</div>`
-        : '';
-      return `<div class="lane-header ${m.layer === 0 ? 'lane-header-apps' : ''}" style="left:${x}px" data-tip="${esc(m.tip)}">
+        : (m.layer === 1
+            ? `<div class="lane-app-filters">${apiFilterPills.map(fp => `<button type="button" class="lane-fp ${state.apiFilter === fp.id ? 'active' : ''}" data-api-filter="${fp.id}">${fp.lbl}</button>`).join('')}</div>`
+            : '');
+      return `<div class="lane-header ${m.layer === 0 || m.layer === 1 ? 'lane-header-apps' : ''}" style="left:${x}px" data-tip="${esc(m.tip)}">
         <div class="lane-header-top"><span class="lh-title">${esc(m.title)}</span><span class="count">${layers[m.layer].length}</span></div>
         <div class="lane-header-sub">${esc(m.sub)}</div>
         ${filterBar}
@@ -2699,8 +2750,9 @@
         : '';
       const badgeCls = n.hasLiveAudio ? 'live' : ((n.badge === 'BYPASSED' || n.badge === 'MUTED') ? 'warn' : (n.isActiveSignal ? 'stream' : ''));
       const badgeMutedCls = n.badge === 'MUTED' ? 'muted-b' : '';
-      const hasMeter = n.category === 'App' || isEp || n.category === 'RouterBus' || n.category === 'Plugin';
+      const hasMeter = n.category === 'App' || n.category === 'WASAPI' || isEp || n.category === 'RouterBus' || n.category === 'Plugin';
       const isAppCard = n.category === 'App';
+      const isWasapiHub = n.category === 'WASAPI';
       const hasApisLine = false;
       const pct = peakToMeterPct(n.peakLevel);
       const mainSub = n.subtitle;
@@ -2844,12 +2896,12 @@
           const rowCompat = wf && isWireTargetCompatible(wf.fromNodeId, wf.fromDir, chId, n);
           const rowCompatCls = wf ? (chId === wf.fromNodeId ? '' : (rowCompat ? 'row-compat' : 'row-incompat')) : '';
           const tagCls = isInsert ? (dir === 'in' ? 'send' : 'ret') : (epTargetName ? (dir === 'in' ? 'cap' : 'ren') : 'ins');
-          const tagTxt = isInsert ? (dir === 'in' ? 'SEND' : 'RET') : (epTargetName ? (dir === 'in' ? 'CAP' : 'REN') : (dir === 'in' ? 'IN' : 'OUT'));
+          const tagTxt = isInsert ? (dir === 'in' ? 'SEND' : 'RET') : `Ch${idx + 1}`;
           const tip = isInsert
             ? `#${idx + 1} ${chName} — Native IASIO ${dir === 'in' ? 'Insert Send → VST Input' : 'VST Output → Insert Return'} (enable PATCH INSERT in Voicemeeter)`
             : `#${idx + 1} ${chName}${epTargetName ? ` → ${epTargetName}` : ''} (Drag port to wire VST/DSP)`;
-          // Default INSERT RETURN (Layer 1) dots to the RIGHT edge facing VST plugins (Layer 3) so dots match wire direction cleanly!
-          const defaultSideCls = isInsert ? 'port-side-right' : '';
+          // Default Layer 1 ASIO channel dots to the RIGHT edge facing Layers 2/3/5 so dots match wire direction cleanly!
+          const defaultSideCls = 'port-side-right';
           return `<div class="asio-ch-row ${rowCompatCls}" data-row-node-id="${esc(chId)}" data-tip="${esc(tip)}">
             ${showPort ? `<span class="port-handle row-port unconn-dim ${portDir === 'in' ? 'in-port' : 'out-port'} ${defaultSideCls}" data-port-node="${esc(chId)}" data-port-dir="${portDir}" title="${dir === 'in' ? `Drag #${idx + 1} ${chName} to Plugin Input pin` : `Drop Plugin Output pin into #${idx + 1} ${chName}`}"></span>` : ''}
             <span class="asio-ch-idx">#${idx + 1}</span>
@@ -3059,8 +3111,11 @@
             return `<span class="node-diag-pill ${d.isErr ? 'error' : 'warn'}" data-tip="${esc(d.msgs.join('\n'))}">${d.isErr ? '✕' : '⚠'} ${esc(d.key)}${d.count > 1 ? ` ×${d.count}` : ''}</span>`;
           }).join('')}${dedupList.length > maxPills ? `<span class="node-diag-pill warn" data-tip="${esc(shownIssues.join('\n'))}">+${dedupList.length - maxPills}</span>` : ''}</div>`
         : '';
-      const appFlowPill = isAppCard
+      const appFlowPill = (isAppCard || isWasapiHub)
         ? `<span class="app-flow-tag ${n.flow === 'Capture' ? 'in' : (n.flow === 'Bidirectional' ? 'io' : 'out')}">${n.flow === 'Capture' ? 'IN' : (n.flow === 'Bidirectional' ? 'I/O' : 'OUT')}</span>`
+        : '';
+      const wasapiModePill = (isWasapiHub && n.metrics?.ModeShort)
+        ? `<span class="app-cnt-pill" title="WASAPI transport mode: ${esc(n.metrics.Mode || n.metrics.ModeShort)}">${esc(n.metrics.ModeShort)}</span>`
         : '';
       const appCntPill = (isAppCard && Array.isArray(n._memberSessions) && n._memberSessions.length > 1)
         ? `<span class="app-cnt-pill" title="${n._memberSessions.length} active endpoints grouped under this PID">×${n._memberSessions.length}</span>`
@@ -3068,7 +3123,7 @@
       const appWinTitleHtml = (isAppCard && n.metrics?.WindowTitle)
         ? `<div class="app-win-title" title="${esc(n.metrics.WindowTitle)}">${esc(n.metrics.WindowTitle)}</div>`
         : '';
-      const appLegacyTip = (isAppCard && n.metrics?.LoadedDLLs)
+      const appLegacyTip = ((isAppCard || isWasapiHub) && n.metrics?.LoadedDLLs)
         ? `\nLoaded legacy DLLs (process-wide): ${n.metrics.LoadedDLLs}`
         : '';
       const appMeterHtml = (() => {
@@ -3111,6 +3166,7 @@
           ${appIconHtml}
           <div class="node-title" data-raw-title="${esc(n.title)}" title="${esc(n.title)}">${esc(n.title)}${revealedTag}</div>
           ${appCntPill}
+          ${wasapiModePill}
           ${appFlowPill}
           <div class="node-badge ${badgeCls} ${badgeMutedCls}">${esc(n.badge)}</div>
         </div>
@@ -4069,6 +4125,13 @@
       renderRoutingMap();
       return;
     }
+    const ap = ev.target.closest('[data-api-filter]');
+    if (ap) {
+      ev.stopPropagation();
+      state.apiFilter = ap.dataset.apiFilter || 'all';
+      renderRoutingMap();
+      return;
+    }
     const cs = ev.target.closest('[data-clear-solo]');
     if (cs && state.soloSessionBackup) {
       ev.stopPropagation();
@@ -4803,12 +4866,12 @@
     const waveRows = [
       ...(showRender ? leg.waveOutDevices : []),
       ...(showCapture ? leg.waveInDevices : [])
-    ].filter(w => isEpVisible(w.mappedEndpointId) && (!onlyActive || isEpSig(w.mappedEndpointId)) && (!q || matchesValues(w, q) || epName(w.mappedEndpointId).toLowerCase().includes(q)));
+    ].filter(w => (!state.legacyHideUnmapped || !!w.mappedEndpointId) && isEpVisible(w.mappedEndpointId) && (!onlyActive || isEpSig(w.mappedEndpointId)) && (!q || matchesValues(w, q) || epName(w.mappedEndpointId).toLowerCase().includes(q)));
 
     const dsRows = [
       ...(showRender ? leg.directSoundRender : []),
       ...(showCapture ? leg.directSoundCapture : [])
-    ].filter(d => isEpVisible(d.mappedEndpointId) && (!onlyActive || isEpSig(d.mappedEndpointId)) && (!q || matchesValues(d, q) || epName(d.mappedEndpointId).toLowerCase().includes(q)));
+    ].filter(d => (!state.legacyHideUnmapped || !!d.mappedEndpointId) && isEpVisible(d.mappedEndpointId) && (!onlyActive || isEpSig(d.mappedEndpointId)) && (!q || matchesValues(d, q) || epName(d.mappedEndpointId).toLowerCase().includes(q)));
 
     const asioRows = leg.asioDrivers.filter(a =>
       (!onlyActive || (a.relatedEndpointIds || []).some(isEpSig)) &&
@@ -4820,16 +4883,24 @@
     ].filter(m => !onlyActive && (!q || matchesValues(m, q)));
 
     const mixerRows = leg.mixerDevices.filter(mx =>
+      (!state.legacyHideUnmapped || !!mx.mappedEndpointId) &&
       isEpVisible(mx.mappedEndpointId) &&
       (!onlyActive || isEpSig(mx.mappedEndpointId)) &&
       (!q || matchesValues(mx, q)));
 
-    const sig = `legacy|${state.showOffline}|${state.flowFilter}|${state.search}|${state.selectedRowKey}|${waveRows.map(w => `${w.deviceId}:${w.mappedEndpointId}`).join(',')}|${dsRows.map(d => `${d.guid}:${d.mappedEndpointId}`).join(',')}|${asioRows.map(a => a.name).join(',')}|${midiRows.length}|${mixerRows.length}`;
+    const sig = `legacy|${state.showOffline}|${state.legacyHideUnmapped}|${state.flowFilter}|${state.search}|${state.selectedRowKey}|${waveRows.map(w => `${w.deviceId}:${w.mappedEndpointId}`).join(',')}|${dsRows.map(d => `${d.guid}:${d.mappedEndpointId}`).join(',')}|${asioRows.map(a => `${a.name}:${a.sampleRate}:${a.bufferSize}:${a.probeError || ''}`).join(',')}|${midiRows.length}|${mixerRows.length}`;
     if (state.lastTabSig.legacy === sig) return;
     state.lastTabSig.legacy = sig;
 
     const wrap = document.getElementById('legacyWrap');
     wrap.innerHTML = `
+      <div class="section-card" style="padding:8px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-dim);cursor:pointer">
+          <input type="checkbox" id="legHideUnmappedChk" ${state.legacyHideUnmapped ? 'checked' : ''} />
+          <span>Hide unmapped MME / DirectSound / Mixer devices</span>
+        </label>
+        <button type="button" class="ctrl-btn" id="legReprobeAsioBtn" data-tip="Clear cached IASIO probes and re-query live sample rates, buffers, latencies, and channel names.">↻ Re-Probe ASIO Drivers</button>
+      </div>
       <div class="section-card">
         <div class="section-head"><span>MME WaveOut / WaveIn (winmm.dll) → WASAPI Endpoint Mapping</span><span class="sub">${waveRows.filter(w => w.direction === 'WaveOut').length} Out · ${waveRows.filter(w => w.direction === 'WaveIn').length} In</span></div>
         <table class="data-table">
@@ -4884,16 +4955,22 @@
               const relEps = (a.relatedEndpointIds || []).map(id => epName(id));
               const selCls = state.selectedRowKey === `Asio:${a.name}` ? 'row-selected' : '';
               const bitBadge = a.bitness ? `<span class="tag virtual">${esc(a.bitness)}</span>` : '';
-              const missBadge = a.driverExists === false ? `<span class="tag warn">MISSING</span>` : '';
+              const missBadge = a.driverExists === false ? `<span class="tag warn">MISSING</span>` : (a.probeError ? `<span class="tag warn" data-tip="${esc(a.probeError)}">PROBE ERR</span>` : '');
               const mapLine = a.mappedEndpointId ? `<div class="mono" style="color:var(--render)">OUT → ${esc(epName(a.mappedEndpointId))}</div>` : '';
               const mapCapLine = a.mappedCaptureEndpointId ? `<div class="mono" style="color:var(--capture)">IN ← ${esc(epName(a.mappedCaptureEndpointId))}</div>` : '';
-              const chBadge = (a.inputChannels || a.outputChannels) ? `<span class="tag">${a.inputChannels}in/${a.outputChannels}out${a.sampleRate ? ` · ${a.sampleRate / 1000}k` : ''}${a.bufferSize ? ` · ${a.bufferSize}f` : ''}</span>` : '';
+              const latMs = (a.sampleRate > 0 && a.bufferSize > 0) ? `${(a.bufferSize * 1000 / a.sampleRate).toFixed(1)}ms` : '';
+              const rangeTxt = (a.minBuffer || a.maxBuffer) ? ` (${a.minBuffer}–${a.maxBuffer})` : '';
+              const chBadge = (a.inputChannels || a.outputChannels) ? `<span class="tag">${a.inputChannels}in/${a.outputChannels}out${a.sampleRate ? ` · ${a.sampleRate / 1000}k` : ''}${a.bufferSize ? ` · ${a.bufferSize}f${latMs ? ` (${latMs})` : ''}` : ''}${a.sampleTypeName ? ` · ${esc(a.sampleTypeName)}` : ''}</span>` : '';
               return `<tr class="clickable ${selCls}" data-leg-type="Asio" data-leg-id="${esc(a.name)}">
-                <td><strong>${esc(a.name)}</strong> ${bitBadge} ${chBadge} ${missBadge}<div class="mono dim">${esc(a.clsid)}</div></td>
+                <td><strong>${esc(a.name)}</strong> ${bitBadge} ${chBadge} ${missBadge}<div class="mono dim">${esc(a.clsid)}${rangeTxt}</div></td>
                 <td class="mono">${esc(a.companyName || '—')}${a.fileVersion ? ` · ${esc(a.fileVersion)}` : ''}</td>
                 <td class="mono dim">${mapCapLine}${mapLine}${!mapCapLine && !mapLine ? `${relEps.length ? `${relEps.length} internal strip taps` : `${(a.relatedKernelDeviceIds || []).length} drivers`}` : ''}</td>
                 <td class="mono dim">${esc(a.dllPath)}</td>
-                <td><button class="mini-btn" data-locate="asio:${esc(a.name)}">Map</button></td>
+                <td>
+                  <button class="mini-btn" data-locate="asio:${esc(a.name)}">Map</button>
+                  <button class="mini-btn" data-leg-copy="${esc(a.clsid)}" title="Copy CLSID">CLSID</button>
+                  ${a.dllPath ? `<button class="mini-btn" data-leg-folder="${esc(a.dllPath)}" title="Open DLL folder in Explorer">Dir</button>` : ''}
+                </td>
               </tr>`;
             }).join('')}
           </tbody>
@@ -4936,6 +5013,25 @@
       </div>
     `;
 
+    wrap.querySelector('#legHideUnmappedChk')?.addEventListener('change', (e) => {
+      state.legacyHideUnmapped = e.target.checked;
+      renderLegacyTab();
+    });
+    wrap.querySelector('#legReprobeAsioBtn')?.addEventListener('click', () => {
+      postCmd('reprobeAsio');
+    });
+    wrap.querySelectorAll('[data-leg-copy]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigator.clipboard?.writeText(btn.dataset.legCopy).then(() => showToast('Copied CLSID.')).catch(() => {});
+      });
+    });
+    wrap.querySelectorAll('[data-leg-folder]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        postCmd('openFileLocation', { path: btn.dataset.legFolder });
+      });
+    });
     wrap.querySelectorAll('tr[data-leg-type]').forEach(tr => {
       tr.addEventListener('click', () => {
         const t = tr.dataset.legType;
@@ -7395,6 +7491,35 @@
       restoreInspectorScroll(inspKey);
       inspBody.querySelectorAll('[data-open-ep]').forEach(b => b.addEventListener('click', () => inspectReference('Endpoint', b.dataset.openEp)));
     }
+    else if (refType === 'WasapiHub') {
+      const [flow, epId] = (refId || '').split('|');
+      const hubNode = state.snapshot.graph.nodes.find(n => n.id === `wasapi:${flow}:${epId}`);
+      const ep = state.snapshot.endpoints.find(e => e.id === epId);
+      if (!hubNode) return;
+      const m = hubNode.metrics || {};
+      const attached = (m.AttachedApps || '').split('|').filter(Boolean);
+      inspKicker.textContent = `WASAPI HUB · ${(flow || '').toUpperCase()} · ${(m.ModeShort || 'SHR')}`;
+      inspTitle.textContent = ep?.friendlyName || hubNode.title;
+      inspBody.innerHTML =
+        `<div class="insp-action-bar">
+          <button class="ctrl-btn" id="whLocateBtn">Show on Map</button>
+          ${ep ? `<button class="ctrl-btn active" id="whOpenEpBtn">Inspect Endpoint</button>` : ''}
+        </div>` +
+        kvGroup('WASAPI Transport Hub', [
+          ['Primary API', m.PrimaryAPI || 'WASAPI (AudioSes.dll)'],
+          ['Transport Mode', m.Mode || 'Shared'],
+          ['Flow', flow || hubNode.flow],
+          ['Mix Format', ep?.mixFormat?.summary || m.MixFmt || '—'],
+          ['Engine Period', m.Period || '—'],
+          ['Apps Attached', `${m.AppCount || attached.length} (${m.LiveCount || 0} live)`],
+          ['Live Peak', formatDbfs(hubNode.peakLevel || 0)],
+          ['Loaded Legacy DLLs', m.LoadedDLLs || 'None']
+        ]) +
+        kvGroup(`Attached Applications (${attached.length})`, attached.map((a, i) => [`Session #${i + 1}`, a]));
+      restoreInspectorScroll(inspKey);
+      document.getElementById('whLocateBtn')?.addEventListener('click', () => locateOnMap(hubNode.id));
+      document.getElementById('whOpenEpBtn')?.addEventListener('click', () => { if (ep) inspectReference('Endpoint', ep.id); });
+    }
     else if (refType === 'WaveOut' || refType === 'WaveIn') {
       const list = refType === 'WaveOut' ? state.snapshot.legacyApis.waveOutDevices : state.snapshot.legacyApis.waveInDevices;
       const w = list.find(x => String(x.deviceId) === String(refId));
@@ -7454,8 +7579,17 @@
       inspKicker.textContent = 'ASIO LOW-LATENCY DRIVER (IASIO PROBED)';
       inspTitle.textContent = a.name;
       const isInsertDrv = /insert/i.test(a.name || '');
+      const bufMsTxt = (a.sampleRate > 0 && a.bufferSize > 0) ? `${(a.bufferSize * 1000 / a.sampleRate).toFixed(1)} ms` : '—';
+      const inLatTxt = a.inputLatencyFrames > 0 ? `${a.inputLatencyFrames} f${a.sampleRate > 0 ? ` (${(a.inputLatencyFrames * 1000 / a.sampleRate).toFixed(1)} ms)` : ''}` : '—';
+      const outLatTxt = a.outputLatencyFrames > 0 ? `${a.outputLatencyFrames} f${a.sampleRate > 0 ? ` (${(a.outputLatencyFrames * 1000 / a.sampleRate).toFixed(1)} ms)` : ''}` : '—';
       inspBody.innerHTML =
-        `<div class="insp-action-bar"><button class="ctrl-btn" id="legLocateBtn">Show on Routing Map</button></div>` +
+        `<div class="insp-action-bar">
+          <button class="ctrl-btn" id="legLocateBtn">Show on Map</button>
+          <button class="ctrl-btn" id="asioReprobeBtn">↻ Re-Probe</button>
+          ${a.dllPath ? `<button class="ctrl-btn" id="asioOpenDirBtn">DLL Folder</button>` : ''}
+          <button class="ctrl-btn" id="asioCopyClsidBtn">Copy CLSID</button>
+        </div>` +
+        (a.probeError ? `<div class="insp-note" style="margin:6px 0"><strong>IASIO Probe Failed:</strong> ${esc(a.probeError)}</div>` : '') +
         (isInsertDrv ? `<div class="insp-note" style="margin:6px 0"><strong>Native IASIO Insert Mode (like Cantabile):</strong> Wire a VST plugin's <strong>Input</strong> AND <strong>Output</strong> to the <em>same</em> <strong>${esc(a.name)}</strong> strip pair (e.g. <code>#1-2 IN#1 Left / Right</code>), then enable <strong>PATCH INSERT</strong> (or click the strip's <strong>i</strong> button) inside Voicemeeter.</div>` : '') +
         kvGroup('ASIO Registration & Live IASIO Probe', [
           ['Name', a.name],
@@ -7463,7 +7597,10 @@
           ['Bitness', a.bitness || 'x64'],
           ['DLL Present', a.driverExists === false ? 'NO (Missing)' : 'YES'],
           ['Channels', `${a.inputChannels || inChs.length} In / ${a.outputChannels || outChs.length} Out`],
-          ['Sample Rate / Buffer', `${a.sampleRate ? `${a.sampleRate} Hz` : '—'} / ${a.bufferSize ? `${a.bufferSize} smp` : '—'}`],
+          ['Sample Type', a.sampleTypeName || '—'],
+          ['Sample Rate / Buffer', `${a.sampleRate ? `${a.sampleRate} Hz` : '—'} / ${a.bufferSize ? `${a.bufferSize} smp (${bufMsTxt})` : '—'}`],
+          ['Buffer Range', (a.minBuffer || a.maxBuffer) ? `${a.minBuffer}–${a.maxBuffer} smp` : '—'],
+          ['Driver Latencies (In / Out)', `${inLatTxt} / ${outLatTxt}`],
           ['Paired Output (Render)', a.mappedEndpointId ? (state.snapshot.endpoints.find(e => e.id === a.mappedEndpointId)?.friendlyName || a.mappedEndpointId) : 'Internal / Insert only'],
           ['Paired Input (Capture)', a.mappedCaptureEndpointId ? (state.snapshot.endpoints.find(e => e.id === a.mappedCaptureEndpointId)?.friendlyName || a.mappedCaptureEndpointId) : 'Internal / Insert only'],
           ['CLSID', a.clsid],
@@ -7477,6 +7614,11 @@
         kvGroup('Related Kernel Drivers', (a.relatedKernelDeviceIds || []).map((id, i) => [`Driver #${i + 1}`, id]));
       restoreInspectorScroll(inspKey);
       document.getElementById('legLocateBtn')?.addEventListener('click', () => locateOnMap(`asio:${a.name}`));
+      document.getElementById('asioReprobeBtn')?.addEventListener('click', () => postCmd('reprobeAsio'));
+      document.getElementById('asioOpenDirBtn')?.addEventListener('click', () => postCmd('openFileLocation', { path: a.dllPath }));
+      document.getElementById('asioCopyClsidBtn')?.addEventListener('click', () => {
+        navigator.clipboard?.writeText(a.clsid || '').then(() => showToast('Copied CLSID.')).catch(() => {});
+      });
     }
     else if (refType === 'Midi') {
       const [dir, idStr] = (refId || '').split(':');

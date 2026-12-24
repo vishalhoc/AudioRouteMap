@@ -204,6 +204,11 @@ public partial class MainWindow : Window
                 case "refresh":
                     await RefreshAndPushAsync(full: true, clearCaches: true);
                     return;
+                case "reprobeAsio":
+                    AsioChannelProbe.ClearCache();
+                    await RefreshAndPushAsync(full: true, clearCaches: true);
+                    actionRes = (true, "ASIO drivers re-probed.");
+                    break;
                 case "setAutoRefresh":
                     {
                         var enVal = GetOptBool(root, "enabled");
@@ -850,7 +855,7 @@ public partial class MainWindow : Window
                 if (cmd != "restartAsAdmin" && (actionRes.Value.ok || cmd is "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor"))
                 {
                     bool needsFull = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "setDefaultEndpoint" or "setProcessingPeriod" or "setEndpointEnabled" or "setDriverConfig" or "setSystemAudio" or "setDriverPowerIdle" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen" or "setPluginSupport" or "scanVstPlugins" or "addVstSearchPath" or "removeVstSearchPath" or "addPluginNode" or "updatePluginNode" or "removePluginNode" or "startPluginEngine" or "stopPluginEngine" or "startAllPluginEngines" or "stopAllPluginEngines" or "openPluginEditor" or "setStartupEnabled" or "restartAudioService" or "browseVstFolder";
-                    bool clearCache = cmd is "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen";
+                    bool clearCache = cmd is "reprobeAsio" or "setEndpointFormat" or "resetEndpointFormat" or "setExclusiveMode" or "prepareExclusiveBypass" or "setSysFxEnabled" or "setRawEndpointMode" or "bulkConfigureEndpoints" or "bypassAllMicEffects" or "bypassAllActiveMics" or "setMicAgc" or "setMicLoudness" or "setMicListen";
                     await RefreshAndPushAsync(full: needsFull, clearCaches: clearCache);
                 }
             }

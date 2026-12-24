@@ -457,25 +457,36 @@ internal sealed class AudioGraphBuilder
         // 3. Layer 1: Legacy Client Audio APIs (MME, DirectSound, ASIO, MIDI)
         string ResolveMappedState(string epId) =>
             !string.IsNullOrEmpty(epId) && epById.TryGetValue(epId, out var mEp) ? mEp.State : "Inactive";
+        string ShortEpLabel(string epId, string fallback)
+        {
+            string raw = !string.IsNullOrEmpty(epId) && epById.TryGetValue(epId, out var mEp) ? mEp.FriendlyName : fallback;
+            int idx = raw.IndexOf(" (", StringComparison.Ordinal);
+            return idx > 0 ? raw[..idx].Trim() : raw;
+        }
 
         foreach (var wo in snap.LegacyApis.WaveOutDevices)
         {
             string mmeId = $"mme:out:{wo.DeviceId}";
-            AddOrGetNode(new GraphNode
+            bool unmapped = string.IsNullOrEmpty(wo.MappedEndpointId);
+            bool truncated = wo.Name.Length >= 31;
+            string epShort = ShortEpLabel(wo.MappedEndpointId, wo.Name);
+            var node = AddOrGetNode(new GraphNode
             {
                 Id = mmeId,
                 Layer = 1,
                 LayerName = "Client Audio APIs",
                 Category = "MME",
                 Flow = "Render",
-                Title = $"MME waveOut[{wo.DeviceId}]",
-                Subtitle = $"{wo.Name} · {wo.Channels}ch · {wo.FormatsSummary}",
-                Badge = "MME",
+                Title = $"waveOut[{wo.DeviceId}] · {epShort}",
+                Subtitle = $"{wo.Channels}ch · {wo.FormatsSummary}{(truncated ? " · 31-ch name" : "")}",
+                Badge = unmapped ? "UNMAPPED" : "MME",
                 State = ResolveMappedState(wo.MappedEndpointId),
                 RefType = "WaveOut",
                 RefId = wo.DeviceId.ToString(),
                 Metrics = new Dictionary<string, string>
                 {
+                    ["Name"] = wo.Name,
+                    ["Truncated"] = truncated ? "true" : "false",
                     ["Channels"] = wo.Channels.ToString(),
                     ["Formats"] = wo.FormatsSummary,
                     ["Support"] = wo.SupportSummary,
@@ -483,73 +494,125 @@ internal sealed class AudioGraphBuilder
                     ["MappedEndpointId"] = wo.MappedEndpointId
                 }
             });
-            if (!string.IsNullOrEmpty(wo.MappedEndpointId))
+            if (unmapped)
+            {
+                node.HealthIssues.Add("MME waveOut device could not be mapped to an active WASAPI endpoint");
+                node.HealthLevel = "warn";
+            }
+            if (!unmapped)
                 AddEdge(mmeId, $"ep:{wo.MappedEndpointId}", "Render", "winmm→WASAPI", false, false, "ApiToEndpoint");
         }
 
         foreach (var wi in snap.LegacyApis.WaveInDevices)
         {
             string mmeId = $"mme:in:{wi.DeviceId}";
-            AddOrGetNode(new GraphNode
+            bool unmapped = string.IsNullOrEmpty(wi.MappedEndpointId);
+            bool truncated = wi.Name.Length >= 31;
+            string epShort = ShortEpLabel(wi.MappedEndpointId, wi.Name);
+            var node = AddOrGetNode(new GraphNode
             {
                 Id = mmeId,
                 Layer = 1,
                 LayerName = "Client Audio APIs",
                 Category = "MME",
                 Flow = "Capture",
-                Title = $"MME waveIn[{wi.DeviceId}]",
-                Subtitle = $"{wi.Name} · {wi.Channels}ch · {wi.FormatsSummary}",
-                Badge = "MME",
+                Title = $"waveIn[{wi.DeviceId}] · {epShort}",
+                Subtitle = $"{wi.Channels}ch · {wi.FormatsSummary}{(truncated ? " · 31-ch name" : "")}",
+                Badge = unmapped ? "UNMAPPED" : "MME",
                 State = ResolveMappedState(wi.MappedEndpointId),
                 RefType = "WaveIn",
                 RefId = wi.DeviceId.ToString(),
-                Metrics = new Dictionary<string, string> { ["MappedEndpointId"] = wi.MappedEndpointId }
+                Metrics = new Dictionary<string, string>
+                {
+                    ["Name"] = wi.Name,
+                    ["Truncated"] = truncated ? "true" : "false",
+                    ["Channels"] = wi.Channels.ToString(),
+                    ["Formats"] = wi.FormatsSummary,
+                    ["Support"] = wi.SupportSummary,
+                    ["Version"] = wi.DriverVersion,
+                    ["MappedEndpointId"] = wi.MappedEndpointId
+                }
             });
-            if (!string.IsNullOrEmpty(wi.MappedEndpointId))
+            if (unmapped)
+            {
+                node.HealthIssues.Add("MME waveIn device could not be mapped to an active WASAPI endpoint");
+                node.HealthLevel = "warn";
+            }
+            if (!unmapped)
                 AddEdge($"ep:{wi.MappedEndpointId}", mmeId, "Capture", "WASAPI→winmm", false, false, "EndpointToApi");
         }
 
         foreach (var ds in snap.LegacyApis.DirectSoundRender)
         {
             string dsId = $"ds:out:{ds.Guid}";
-            AddOrGetNode(new GraphNode
+            bool isPrimary = ds.Guid.Contains("Primary Sound", StringComparison.OrdinalIgnoreCase);
+            bool unmapped = string.IsNullOrEmpty(ds.MappedEndpointId);
+            string epShort = isPrimary ? "Primary Sound Driver" : ShortEpLabel(ds.MappedEndpointId, ds.Description);
+            var node = AddOrGetNode(new GraphNode
             {
                 Id = dsId,
                 Layer = 1,
                 LayerName = "Client Audio APIs",
                 Category = "DirectSound",
                 Flow = "Render",
-                Title = "DirectSound Render",
-                Subtitle = ds.Description,
-                Badge = "DSOUND",
-                State = string.IsNullOrEmpty(ds.MappedEndpointId) ? "Active" : ResolveMappedState(ds.MappedEndpointId),
+                Title = epShort,
+                Subtitle = isPrimary ? $"→ {ShortEpLabel(ds.MappedEndpointId, "Default")} · dsound.dll" : $"DirectSound · {ds.Module}",
+                Badge = isPrimary ? "DS PRIMARY" : (unmapped ? "UNMAPPED" : "DSOUND"),
+                State = unmapped ? "Inactive" : ResolveMappedState(ds.MappedEndpointId),
                 RefType = "DirectSound",
                 RefId = ds.Guid,
-                Metrics = new Dictionary<string, string> { ["MappedEndpointId"] = ds.MappedEndpointId }
+                Metrics = new Dictionary<string, string>
+                {
+                    ["Primary"] = isPrimary ? "true" : "false",
+                    ["GUID"] = ds.Guid,
+                    ["Module"] = ds.Module,
+                    ["Description"] = ds.Description,
+                    ["MappedEndpointId"] = ds.MappedEndpointId
+                }
             });
-            if (!string.IsNullOrEmpty(ds.MappedEndpointId))
+            if (unmapped && !isPrimary)
+            {
+                node.HealthIssues.Add("DirectSound device is not mapped to an active WASAPI endpoint");
+                node.HealthLevel = "warn";
+            }
+            if (!unmapped)
                 AddEdge(dsId, $"ep:{ds.MappedEndpointId}", "Render", "dsound→WASAPI", false, false, "ApiToEndpoint");
         }
 
         foreach (var ds in snap.LegacyApis.DirectSoundCapture)
         {
             string dsId = $"ds:in:{ds.Guid}";
-            AddOrGetNode(new GraphNode
+            bool isPrimary = ds.Guid.Contains("Primary Sound", StringComparison.OrdinalIgnoreCase);
+            bool unmapped = string.IsNullOrEmpty(ds.MappedEndpointId);
+            string epShort = isPrimary ? "Primary Capture Driver" : ShortEpLabel(ds.MappedEndpointId, ds.Description);
+            var node = AddOrGetNode(new GraphNode
             {
                 Id = dsId,
                 Layer = 1,
                 LayerName = "Client Audio APIs",
                 Category = "DirectSound",
                 Flow = "Capture",
-                Title = "DirectSound Capture",
-                Subtitle = ds.Description,
-                Badge = "DSOUND",
-                State = string.IsNullOrEmpty(ds.MappedEndpointId) ? "Active" : ResolveMappedState(ds.MappedEndpointId),
+                Title = epShort,
+                Subtitle = isPrimary ? $"← {ShortEpLabel(ds.MappedEndpointId, "Default")} · dsound.dll" : $"DirectSound · {ds.Module}",
+                Badge = isPrimary ? "DS PRIMARY" : (unmapped ? "UNMAPPED" : "DSOUND"),
+                State = unmapped ? "Inactive" : ResolveMappedState(ds.MappedEndpointId),
                 RefType = "DirectSound",
                 RefId = ds.Guid,
-                Metrics = new Dictionary<string, string> { ["MappedEndpointId"] = ds.MappedEndpointId }
+                Metrics = new Dictionary<string, string>
+                {
+                    ["Primary"] = isPrimary ? "true" : "false",
+                    ["GUID"] = ds.Guid,
+                    ["Module"] = ds.Module,
+                    ["Description"] = ds.Description,
+                    ["MappedEndpointId"] = ds.MappedEndpointId
+                }
             });
-            if (!string.IsNullOrEmpty(ds.MappedEndpointId))
+            if (unmapped && !isPrimary)
+            {
+                node.HealthIssues.Add("DirectSound capture device is not mapped to an active WASAPI endpoint");
+                node.HealthLevel = "warn";
+            }
+            if (!unmapped)
                 AddEdge($"ep:{ds.MappedEndpointId}", dsId, "Capture", "WASAPI→dsound", false, false, "EndpointToApi");
         }
 
@@ -558,14 +621,13 @@ internal sealed class AudioGraphBuilder
             string asioId = $"asio:{asio.Name}";
             string asioDll = System.IO.Path.GetFileName(asio.DllPath);
             bool exists = asio.DriverExists || (!string.IsNullOrEmpty(asio.DllPath) && System.IO.File.Exists(asio.DllPath));
-            // Honest ASIO activity: Windows provides no API to detect whether an ASIO client currently holds an open IASIO stream,
-            // and Voicemeeter merely running does NOT mean audio is flowing through its virtual ASIO driver.
             const bool activeAsio = false;
             string bitTag = string.IsNullOrEmpty(asio.Bitness) ? "" : $" {asio.Bitness}";
+            double bufMs = (asio.SampleRate > 0 && asio.BufferSize > 0) ? (asio.BufferSize * 1000.0 / asio.SampleRate) : 0;
             string chSummary = (asio.InputChannels > 0 || asio.OutputChannels > 0)
-                ? $"{asio.InputChannels}in/{asio.OutputChannels}out{(asio.SampleRate > 0 ? $" · {asio.SampleRate / 1000.0:0.#}kHz" : "")}{(asio.BufferSize > 0 ? $" · {asio.BufferSize}f" : "")}"
-                : (string.IsNullOrEmpty(asio.FileVersion) ? asioDll : $"{asioDll} · v{asio.FileVersion}");
-            AddOrGetNode(new GraphNode
+                ? $"{asio.InputChannels}in/{asio.OutputChannels}out{(asio.SampleRate > 0 ? $" · {asio.SampleRate / 1000.0:0.#}kHz" : "")}{(asio.BufferSize > 0 ? $" · {asio.BufferSize}f ({bufMs:0.#}ms)" : "")}"
+                : (string.IsNullOrEmpty(asio.ProbeError) ? (string.IsNullOrEmpty(asio.FileVersion) ? asioDll : $"{asioDll} · v{asio.FileVersion}") : $"Probe failed: {asio.ProbeError}");
+            var aNode = AddOrGetNode(new GraphNode
             {
                 Id = asioId,
                 Layer = 1,
@@ -574,7 +636,7 @@ internal sealed class AudioGraphBuilder
                 Flow = "Bidirectional",
                 Title = asio.Name,
                 Subtitle = chSummary,
-                Badge = exists ? $"ASIO{bitTag}" : "MISSING",
+                Badge = !exists ? "MISSING" : (!string.IsNullOrEmpty(asio.ProbeError) ? "ERR" : $"ASIO{bitTag}"),
                 State = exists ? "Active" : "NotPresent",
                 IsActiveSignal = activeAsio,
                 RefType = "Asio",
@@ -588,7 +650,14 @@ internal sealed class AudioGraphBuilder
                     ["Version"] = asio.FileVersion,
                     ["Channels"] = $"{asio.InputChannels} In / {asio.OutputChannels} Out",
                     ["SampleRate"] = asio.SampleRate > 0 ? $"{asio.SampleRate:0} Hz" : "",
+                    ["SampleRateRaw"] = asio.SampleRate > 0 ? $"{asio.SampleRate:0}" : "",
+                    ["SampleType"] = asio.SampleTypeName,
                     ["Buffer"] = asio.BufferSize > 0 ? $"{asio.BufferSize} smp" : "",
+                    ["BufferRange"] = (asio.MinBuffer > 0 || asio.MaxBuffer > 0) ? $"{asio.MinBuffer}–{asio.MaxBuffer} smp" : "",
+                    ["LatencyMs"] = bufMs > 0 ? $"{bufMs:0.0} ms" : "",
+                    ["InLatency"] = asio.InputLatencyFrames > 0 ? $"{asio.InputLatencyFrames} f" : "",
+                    ["OutLatency"] = asio.OutputLatencyFrames > 0 ? $"{asio.OutputLatencyFrames} f" : "",
+                    ["ProbeError"] = asio.ProbeError,
                     ["MappedEndpointId"] = asio.MappedEndpointId,
                     ["MappedCaptureEndpointId"] = asio.MappedCaptureEndpointId,
                     ["InChannels"] = string.Join("|", asio.InputChannelNames),
@@ -597,6 +666,20 @@ internal sealed class AudioGraphBuilder
                     ["RelatedDrivers"] = asio.RelatedKernelDeviceIds.Count.ToString()
                 }
             });
+            if (exists && !string.IsNullOrEmpty(asio.ProbeError))
+            {
+                aNode.HealthIssues.Add($"ASIO probe failed: {asio.ProbeError}");
+                if (aNode.HealthLevel != "error") aNode.HealthLevel = "warn";
+            }
+            if (asio.SampleRate > 0 && !string.IsNullOrEmpty(asio.MappedEndpointId) && epById.TryGetValue(asio.MappedEndpointId, out var pairedEp))
+            {
+                var epFmt = pairedEp.DeviceFormat ?? pairedEp.MixFormat;
+                if (epFmt != null && Math.Abs(epFmt.SampleRate - asio.SampleRate) > 1.0)
+                {
+                    aNode.HealthIssues.Add($"ASIO SR mismatch: {asio.SampleRate:0} Hz ≠ '{pairedEp.FriendlyName}' ({epFmt.SampleRate} Hz)");
+                    if (aNode.HealthLevel != "error") aNode.HealthLevel = "warn";
+                }
+            }
             if (!string.IsNullOrEmpty(asio.MappedEndpointId) && nodesById.ContainsKey($"ep:{asio.MappedEndpointId}"))
                 AddEdge(asioId, $"ep:{asio.MappedEndpointId}", "Render", "ASIO Out → Virtual Strip", false, false, "ApiToEndpoint");
             if (!string.IsNullOrEmpty(asio.MappedCaptureEndpointId) && nodesById.ContainsKey($"ep:{asio.MappedCaptureEndpointId}"))
@@ -614,12 +697,23 @@ internal sealed class AudioGraphBuilder
                 LayerName = "Client Audio APIs",
                 Category = "MIDI",
                 Flow = midi.Direction == "MidiOut" ? "Render" : "Capture",
-                Title = $"{midi.Direction}[{midi.DeviceId}]",
-                Subtitle = midi.Name,
+                Title = midi.Name,
+                Subtitle = $"{midi.Direction}[{midi.DeviceId}] · {midi.Technology}",
                 Badge = "MIDI",
                 State = "Active",
                 RefType = "Midi",
-                RefId = $"{midi.Direction}:{midi.DeviceId}"
+                RefId = $"{midi.Direction}:{midi.DeviceId}",
+                Metrics = new Dictionary<string, string>
+                {
+                    ["Direction"] = midi.Direction,
+                    ["DeviceId"] = midi.DeviceId.ToString(),
+                    ["Technology"] = midi.Technology,
+                    ["Voices"] = midi.Voices > 0 ? midi.Voices.ToString() : "",
+                    ["Notes"] = midi.Notes > 0 ? midi.Notes.ToString() : "",
+                    ["Version"] = midi.DriverVersion,
+                    ["MfrProd"] = $"{midi.ManufacturerId} / {midi.ProductId}",
+                    ["MappedPnpId"] = midi.MappedPnpId
+                }
             });
         }
 
@@ -750,6 +844,18 @@ internal sealed class AudioGraphBuilder
             // Connect through ONE primary WASAPI API hub node (avoids false 3-way parallel splits for apps that load winmm/dsound DLLs)
             string wasapiHubId = $"wasapi:{sess.DataFlow}:{sess.EndpointId}";
             bool hubHasLive = liveAudio || (epHasLive && activeUnmutedByEp.TryGetValue(sess.EndpointId, out var hubAct) && hubAct.Count > 0);
+            string wasapiModeLbl = targetEp?.IsExclusiveInUse == true ? "Exclusive/KS"
+                : (targetEp?.SupportsEventDriven == true ? "Shared/Event"
+                : (targetEp?.SupportsEventDriven == false ? "Shared/Timer" : "Shared"));
+            string modeShort = targetEp?.IsExclusiveInUse == true ? "EXCL"
+                : (targetEp?.SupportsEventDriven == true ? "EVT"
+                : (targetEp?.SupportsEventDriven == false ? "TMR" : "SHR"));
+            string mixFmtShort = targetEp?.MixFormat != null
+                ? $"{targetEp.MixFormat.SampleRate / 1000.0:0.#}k/{targetEp.MixFormat.BitsPerSample}b"
+                : "";
+            string periodShort = targetEp?.Latency != null
+                ? (targetEp.Latency.CurrentEnginePeriodMs > 0 ? $"{targetEp.Latency.CurrentEnginePeriodMs:0.#}ms" : $"{targetEp.Latency.DefaultDevicePeriodMs:0.#}ms")
+                : "";
             var hubNode = AddOrGetNode(new GraphNode
             {
                 Id = wasapiHubId,
@@ -757,40 +863,67 @@ internal sealed class AudioGraphBuilder
                 LayerName = "Client Audio APIs",
                 Category = "WASAPI",
                 Flow = sess.DataFlow,
-                Title = $"WASAPI ({sess.DataFlow})",
-                Subtitle = sess.EndpointName,
-                Badge = "WASAPI",
+                Title = shortEp,
+                Subtitle = string.Join(" · ", new[] { $"WASAPI {modeShort}", mixFmtShort, periodShort }.Where(x => !string.IsNullOrEmpty(x))),
+                Badge = hubHasLive ? "LIVE" : (targetEp?.IsExclusiveInUse == true ? "EXCL" : (isActive ? "OPEN" : "IDLE")),
                 State = "Active",
                 IsActiveSignal = isActive,
                 HasLiveAudio = hubHasLive,
-                RefType = "Endpoint",
-                RefId = sess.EndpointId,
+                PeakLevel = Math.Max(effectivePeak, epPeak),
+                RefType = "WasapiHub",
+                RefId = $"{sess.DataFlow}|{sess.EndpointId}",
                 Metrics = new Dictionary<string, string>
                 {
                     ["PrimaryAPI"] = "WASAPI (AudioSes.dll)",
-                    ["DetectedAPIs"] = apiList
+                    ["Mode"] = wasapiModeLbl,
+                    ["ModeShort"] = modeShort,
+                    ["Endpoint"] = sess.EndpointName,
+                    ["EndpointId"] = sess.EndpointId,
+                    ["MixFmt"] = mixFmtShort,
+                    ["Period"] = periodShort,
+                    ["AppCount"] = "0",
+                    ["LiveCount"] = "0",
+                    ["LoadedDLLs"] = "",
+                    ["AttachedApps"] = ""
                 }
             });
-            // Merge detected APIs from ALL sessions sharing this WASAPI hub (not just the first session)
-            var mergedApis = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (hubNode.Metrics.TryGetValue("DetectedAPIs", out var prevApis) && !string.IsNullOrWhiteSpace(prevApis))
+            // Accumulate honest per-hub app count, live count, attached app list, and process-wide legacy DLLs separately
+            int prevApps = int.TryParse(hubNode.Metrics.GetValueOrDefault("AppCount"), out var pa) ? pa : 0;
+            int prevLive = int.TryParse(hubNode.Metrics.GetValueOrDefault("LiveCount"), out var pl) ? pl : 0;
+            hubNode.Metrics["AppCount"] = (prevApps + 1).ToString();
+            if (liveAudio) hubNode.Metrics["LiveCount"] = (prevLive + 1).ToString();
+            if (targetEp?.SupportsEventDriven == false && isActive && targetEp?.IsExclusiveInUse != true)
             {
-                foreach (var a in prevApis.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    mergedApis.Add(a);
+                string tmrMsg = "WASAPI hub using Timer-driven fallback (higher jitter than Event-driven)";
+                if (!hubNode.HealthIssues.Contains(tmrMsg, StringComparer.OrdinalIgnoreCase))
+                    hubNode.HealthIssues.Add(tmrMsg);
+                if (hubNode.HealthLevel != "error") hubNode.HealthLevel = "warn";
             }
-            foreach (var a in sess.DetectedAudioApis) mergedApis.Add(a);
-            string mergedApiText = string.Join(", ", mergedApis.OrderBy(x => x));
-            hubNode.Metrics["DetectedAPIs"] = mergedApiText;
-            hubNode.Subtitle = mergedApis.Count > 1
-                ? $"{sess.EndpointName} · Loaded: {mergedApiText}"
-                : sess.EndpointName;
+            var appListSet = new List<string>();
+            if (!string.IsNullOrWhiteSpace(hubNode.Metrics["AttachedApps"]))
+                appListSet.AddRange(hubNode.Metrics["AttachedApps"].Split('|', StringSplitOptions.RemoveEmptyEntries));
+            string appEntry = $"{appTitle} (PID {sess.ProcessId}){(sess.IsMuted ? " [M]" : (liveAudio ? " [LIVE]" : ""))}";
+            if (!appListSet.Contains(appEntry, StringComparer.OrdinalIgnoreCase)) appListSet.Add(appEntry);
+            hubNode.Metrics["AttachedApps"] = string.Join("|", appListSet);
 
-            string wasapiModeLbl = targetEp?.IsExclusiveInUse == true ? "Exclusive/KS"
-                : (targetEp?.SupportsEventDriven == true ? "Shared/Event"
-                : (targetEp?.SupportsEventDriven == false ? "Shared/Timer" : "Shared"));
+            var legacySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(hubNode.Metrics["LoadedDLLs"]))
+                foreach (var d in hubNode.Metrics["LoadedDLLs"].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    legacySet.Add(d);
+            if (sess.LoadedLegacyDlls != null)
+                foreach (var d in sess.LoadedLegacyDlls) legacySet.Add(d);
+            hubNode.Metrics["LoadedDLLs"] = string.Join(", ", legacySet.OrderBy(x => x));
+
+            int totalHubApps = prevApps + 1;
+            int totalHubLive = prevLive + (liveAudio ? 1 : 0);
+            string appCntBit = totalHubApps == 1 ? "1 app" : $"{totalHubApps} apps";
+            if (totalHubLive > 0) appCntBit += $" ({totalHubLive} live)";
+            hubNode.Subtitle = string.Join(" · ", new[] { $"WASAPI {modeShort}", mixFmtShort, periodShort, appCntBit }.Where(x => !string.IsNullOrEmpty(x)));
+            hubNode.Badge = hubNode.HasLiveAudio ? "LIVE" : (targetEp?.IsExclusiveInUse == true ? "EXCL" : (hubNode.IsActiveSignal ? "OPEN" : "IDLE"));
+
             if (sess.DataFlow == "Render")
             {
-                AddEdge(appNodeId, wasapiHubId, "Render", apiList, isActive, liveAudio, "SessionToApi");
+                AddEdge(appNodeId, wasapiHubId, "Render", "WASAPI", isActive, liveAudio, "SessionToApi");
                 AddEdge(wasapiHubId, $"ep:{sess.EndpointId}", "Render", wasapiModeLbl, isActive, hubHasLive, "ApiToEndpoint");
 
                 // Also emit transparent Loaded-DLL reference links to matching MME / DirectSound nodes
@@ -811,7 +944,7 @@ internal sealed class AudioGraphBuilder
             else
             {
                 AddEdge($"ep:{sess.EndpointId}", wasapiHubId, "Capture", wasapiModeLbl, isActive, hubHasLive, "EndpointToApi");
-                AddEdge(wasapiHubId, appNodeId, "Capture", apiList, isActive, liveAudio, "ApiToSession");
+                AddEdge(wasapiHubId, appNodeId, "Capture", "WASAPI", isActive, liveAudio, "ApiToSession");
 
                 if (sess.DetectedAudioApis.Contains("MME", StringComparer.OrdinalIgnoreCase))
                 {
