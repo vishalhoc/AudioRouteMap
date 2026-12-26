@@ -209,7 +209,7 @@
             </button>
             <button class="dd-action" id="aboutBtn" type="button" data-tip="Version info, credits (Voicemeeter Remote API, VST/ASIO, CoreAudio), GitHub link &amp; direct updater">
               <span>About &amp; Updates</span>
-              <span class="dd-hint" id="aboutVerHint">v3.3.0</span>
+              <span class="dd-hint" id="aboutVerHint">v3.4.0</span>
             </button>
             <button class="dd-action dd-action-warn" id="adminBtn" type="button" style="display:none" data-tip="Restart as Administrator for protected system/registry audio settings">
               <span>Run as Administrator</span>
@@ -287,14 +287,19 @@
         <div class="panel-scroll" id="driversWrap"></div>
       </section>
 
-      <!-- Deep Inspector Drawer -->
-      <aside class="inspector" id="inspector">
+      <!-- Floating Deep Inspector Panel -->
+      <aside class="inspector collapsed" id="inspector">
+        <div class="insp-resizer" id="inspResizer" title="Drag to resize Inspector"></div>
         <div class="inspector-header">
-          <div>
+          <button type="button" class="insp-back-btn" id="inspBackBtn" title="Back to previous item" style="display:none">&larr;</button>
+          <div style="flex:1;min-width:0">
             <div class="inspector-kicker" id="inspKicker">INSPECTOR</div>
             <div class="inspector-title" id="inspTitle">Select any node</div>
           </div>
-          <button class="btn-close" id="closeInspectorBtn">&times;</button>
+          <button class="btn-close" id="closeInspectorBtn" title="Close Inspector (Esc)">&times;</button>
+        </div>
+        <div class="insp-filter-row">
+          <input type="search" class="insp-filter-input" id="inspFilterInput" placeholder="Filter fields &amp; sections..." autocomplete="off" />
         </div>
         <div class="dirty-banner" id="dirtyBanner" style="display:none">
           <span>Unsaved changes — inspector refresh paused</span>

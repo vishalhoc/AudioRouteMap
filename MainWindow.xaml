@@ -6,15 +6,15 @@
         Icon="pack://application:,,,/Assets/app.ico"
         Width="1540"
         Height="940"
-        MinWidth="1080"
-        MinHeight="680"
-        Background="#0B0F17"
+        MinWidth="760"
+        MinHeight="520"
+        Background="#080B12"
         WindowStartupLocation="CenterScreen">
-    <Grid Background="#0B0F17">
+    <Grid Background="#080B12">
         <wv2:WebView2 x:Name="WebView"
-                      DefaultBackgroundColor="#0B0F17" />
+                      DefaultBackgroundColor="#080B12" />
         <Border x:Name="LoadingOverlay"
-                Background="#0B0F17"
+                Background="#080B12"
                 Visibility="Visible">
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                 <TextBlock Text="Windows Audio Route Map"

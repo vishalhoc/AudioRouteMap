@@ -190,6 +190,7 @@ public sealed class AudioEndpointInfo
     public bool HasCompositeApos { get; set; }
     public bool HasOffloadApos { get; set; }
     public bool HasVoiceClarityApo { get; set; }
+    public List<string> SignalProcessingModes { get; set; } = new();
     public string AudiodgBypassStatus { get; set; } = "";
     public bool AllowExclusiveMode { get; set; } = true;
     public bool ExclusiveModePriority { get; set; } = true;

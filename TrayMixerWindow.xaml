@@ -13,30 +13,49 @@
         ShowInTaskbar="False"
         Topmost="True">
     <Window.Resources>
-        <SolidColorBrush x:Key="PanelBg" Color="#FF0B111C" />
-        <SolidColorBrush x:Key="CardBg" Color="#FF111A2B" />
-        <SolidColorBrush x:Key="CardBgHover" Color="#FF162238" />
+        <SolidColorBrush x:Key="PanelBg" Color="#FF080B12" />
+        <SolidColorBrush x:Key="CardBg" Color="#FF131B29" />
+        <SolidColorBrush x:Key="CardBgHover" Color="#FF1C283C" />
+        <SolidColorBrush x:Key="InputBg" Color="#FF0A0F18" />
+        <SolidColorBrush x:Key="TabTrackBg" Color="#FF0A0F18" />
+        <SolidColorBrush x:Key="FooterBg" Color="#FF0E131D" />
+        <SolidColorBrush x:Key="DspBarBg" Color="#FF1A1430" />
+        <SolidColorBrush x:Key="DspBarBorder" Color="#FF6D5AA8" />
+        <SolidColorBrush x:Key="DspBarText" Color="#FFDDD6FE" />
+        <SolidColorBrush x:Key="BtnBg" Color="#FF172235" />
+        <SolidColorBrush x:Key="BtnBgHover" Color="#FF21314C" />
+        <SolidColorBrush x:Key="BtnBorder" Color="#FF2A3B57" />
+        <SolidColorBrush x:Key="BtnBorderHover" Color="#FF3E567B" />
+        <SolidColorBrush x:Key="ChipBg" Color="#FF0E1523" />
+        <SolidColorBrush x:Key="MeterTrackBg" Color="#FF1C273B" />
+        <SolidColorBrush x:Key="SliderTrackBg" Color="#FF223047" />
+        <SolidColorBrush x:Key="ScrollThumbBg" Color="#FF2A3C58" />
+        <SolidColorBrush x:Key="ComboHoverBg" Color="#FF1D2E49" />
+        <SolidColorBrush x:Key="ComboSelectedBg" Color="#FF1A3A5A" />
+        <SolidColorBrush x:Key="ComboSelectedFg" Color="#FF7DD3FC" />
+        <SolidColorBrush x:Key="OpenMapFg" Color="#FFBAE6FD" />
         <SolidColorBrush x:Key="BorderClr" Color="#FF223047" />
-        <SolidColorBrush x:Key="BorderBright" Color="#FF334766" />
+        <SolidColorBrush x:Key="BorderBright" Color="#FF344A6B" />
         <SolidColorBrush x:Key="AccentCyan" Color="#FF38BDF8" />
-        <SolidColorBrush x:Key="AccentGreen" Color="#FF34D399" />
-        <SolidColorBrush x:Key="TextMain" Color="#FFF1F5F9" />
-        <SolidColorBrush x:Key="TextDim" Color="#FF94A3B8" />
-        <SolidColorBrush x:Key="TextMuted" Color="#FF64748B" />
-        <SolidColorBrush x:Key="DangerClr" Color="#FFF87171" />
+        <SolidColorBrush x:Key="AccentGreen" Color="#FF2DD4A7" />
+        <SolidColorBrush x:Key="TextMain" Color="#FFEAF0F8" />
+        <SolidColorBrush x:Key="TextDim" Color="#FF9FB0C7" />
+        <SolidColorBrush x:Key="TextMuted" Color="#FF7689A3" />
+        <SolidColorBrush x:Key="DangerClr" Color="#FFF86C6C" />
+        <SolidColorBrush x:Key="CheckMarkFg" Color="#FF06101B" />
 
         <LinearGradientBrush x:Key="MeterBrush" StartPoint="0,0" EndPoint="1,0">
-            <GradientStop Color="#10B981" Offset="0.0" />
+            <GradientStop Color="#2DD4A7" Offset="0.0" />
             <GradientStop Color="#38BDF8" Offset="0.65" />
-            <GradientStop Color="#F59E0B" Offset="0.88" />
-            <GradientStop Color="#F87171" Offset="1.0" />
+            <GradientStop Color="#F5A623" Offset="0.88" />
+            <GradientStop Color="#F86C6C" Offset="1.0" />
         </LinearGradientBrush>
 
-        <!-- Minimalist Dark Button -->
+        <!-- Minimalist Theme-Aware Button -->
         <Style x:Key="DarkBtn" TargetType="Button">
-            <Setter Property="Background" Value="#FF162236" />
-            <Setter Property="Foreground" Value="#FFE2E8F0" />
-            <Setter Property="BorderBrush" Value="#FF293A55" />
+            <Setter Property="Background" Value="{DynamicResource BtnBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BtnBorder}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="8,4" />
             <Setter Property="FontSize" Value="11" />
@@ -52,14 +71,14 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="b" Property="Background" Value="#FF20304D" />
-                                <Setter TargetName="b" Property="BorderBrush" Value="#FF3B5278" />
+                                <Setter TargetName="b" Property="Background" Value="{DynamicResource BtnBgHover}" />
+                                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource BtnBorderHover}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="b" Property="Opacity" Value="0.82" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="b" Property="Opacity" Value="0.35" />
+                                <Setter TargetName="b" Property="Opacity" Value="0.38" />
                                 <Setter Property="Cursor" Value="Arrow" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -72,7 +91,7 @@
         <Style x:Key="ChevronBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Foreground" Value="#FF94A3B8" />
+            <Setter Property="Foreground" Value="{DynamicResource TextDim}" />
             <Setter Property="Width" Value="20" />
             <Setter Property="Height" Value="20" />
             <Setter Property="Padding" Value="0" />
@@ -85,8 +104,8 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="b" Property="Background" Value="#FF1E2D45" />
-                                <Setter Property="Foreground" Value="#FFF1F5F9" />
+                                <Setter TargetName="b" Property="Background" Value="{DynamicResource CardBgHover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -97,7 +116,7 @@
         <!-- Tab Segment Button -->
         <Style x:Key="TabSegBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Foreground" Value="#FF94A3B8" />
+            <Setter Property="Foreground" Value="{DynamicResource TextDim}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="10,4" />
@@ -115,8 +134,8 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="b" Property="Background" Value="#FF162238" />
-                                <Setter Property="Foreground" Value="#FFE2E8F0" />
+                                <Setter TargetName="b" Property="Background" Value="{DynamicResource CardBgHover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -129,16 +148,16 @@
             <Setter Property="Padding" Value="6,3" />
             <Setter Property="FontSize" Value="10" />
             <Setter Property="FontFamily" Value="Consolas" />
-            <Setter Property="Background" Value="#FF0D1422" />
-            <Setter Property="BorderBrush" Value="#FF223047" />
-            <Setter Property="Foreground" Value="#FF94A3B8" />
+            <Setter Property="Background" Value="{DynamicResource ChipBg}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderClr}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextDim}" />
             <Setter Property="Margin" Value="0,0,4,3" />
         </Style>
 
-        <!-- Full Dark ComboBox Item -->
+        <!-- Theme-Aware ComboBox Item -->
         <Style x:Key="DarkComboItem" TargetType="ComboBoxItem">
-            <Setter Property="Background" Value="#FF0E1626" />
-            <Setter Property="Foreground" Value="#FFE2E8F0" />
+            <Setter Property="Background" Value="{DynamicResource CardBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
             <Setter Property="Padding" Value="8,5" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="Cursor" Value="Hand" />
@@ -150,12 +169,12 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="itemBg" Property="Background" Value="#FF1E304F" />
-                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                                <Setter TargetName="itemBg" Property="Background" Value="{DynamicResource ComboHoverBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="itemBg" Property="Background" Value="#FF1A3A5A" />
-                                <Setter Property="Foreground" Value="#FF7DD3FC" />
+                                <Setter TargetName="itemBg" Property="Background" Value="{DynamicResource ComboSelectedBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource ComboSelectedFg}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -163,11 +182,11 @@
             </Setter>
         </Style>
 
-        <!-- Full Dark ComboBox -->
+        <!-- Theme-Aware ComboBox -->
         <Style x:Key="DarkCombo" TargetType="ComboBox">
-            <Setter Property="Background" Value="#FF0A101B" />
-            <Setter Property="Foreground" Value="#FFF1F5F9" />
-            <Setter Property="BorderBrush" Value="#FF25344E" />
+            <Setter Property="Background" Value="{DynamicResource InputBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderClr}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="Height" Value="26" />
@@ -184,8 +203,8 @@
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
                                         <Border x:Name="tb"
-                                                Background="#FF0A101B"
-                                                BorderBrush="#FF25344E"
+                                                Background="{DynamicResource InputBg}"
+                                                BorderBrush="{DynamicResource BorderClr}"
                                                 BorderThickness="1"
                                                 CornerRadius="6">
                                             <Grid>
@@ -195,7 +214,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Path Grid.Column="1"
                                                       Data="M 0 0 L 4 4 L 8 0"
-                                                      Stroke="#FF94A3B8"
+                                                      Stroke="{DynamicResource TextDim}"
                                                       StrokeThickness="1.5"
                                                       HorizontalAlignment="Center"
                                                       VerticalAlignment="Center" />
@@ -203,11 +222,11 @@
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="tb" Property="BorderBrush" Value="#FF3B5278" />
-                                                <Setter TargetName="tb" Property="Background" Value="#FF0E1626" />
+                                                <Setter TargetName="tb" Property="BorderBrush" Value="{DynamicResource BorderBright}" />
+                                                <Setter TargetName="tb" Property="Background" Value="{DynamicResource CardBgHover}" />
                                             </Trigger>
                                             <Trigger Property="IsChecked" Value="True">
-                                                <Setter TargetName="tb" Property="BorderBrush" Value="#FF38BDF8" />
+                                                <Setter TargetName="tb" Property="BorderBrush" Value="{DynamicResource AccentCyan}" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -222,7 +241,7 @@
                                               Margin="9,0,24,0"
                                               VerticalAlignment="Center"
                                               HorizontalAlignment="Left"
-                                              TextElement.Foreground="#FFF1F5F9" />
+                                              TextElement.Foreground="{DynamicResource TextMain}" />
 
                             <Popup x:Name="Popup"
                                    Placement="Bottom"
@@ -234,14 +253,14 @@
                                       SnapsToDevicePixels="True"
                                       MinWidth="{TemplateBinding ActualWidth}"
                                       MaxHeight="240">
-                                    <Border Background="#FF0E1626"
-                                            BorderBrush="#FF2E405E"
+                                    <Border Background="{DynamicResource CardBg}"
+                                            BorderBrush="{DynamicResource BorderBright}"
                                             BorderThickness="1"
                                             CornerRadius="7"
                                             Margin="0,3,0,0"
                                             Padding="2">
                                         <Border.Effect>
-                                            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.7" Color="#000000" />
+                                            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.35" Color="#000000" />
                                         </Border.Effect>
                                         <ScrollViewer VerticalScrollBarVisibility="Auto" CanContentScroll="True">
                                             <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained" />
@@ -255,7 +274,7 @@
             </Setter>
         </Style>
 
-        <!-- Sleek Minimalist Dark Slider -->
+        <!-- Sleek Minimalist Theme-Aware Slider -->
         <Style x:Key="DarkSlider" TargetType="Slider">
             <Setter Property="Height" Value="18" />
             <Setter Property="Cursor" Value="Hand" />
@@ -264,7 +283,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Slider">
                         <Grid VerticalAlignment="Center">
-                            <Border Height="4" Background="#FF1E293B" CornerRadius="2" VerticalAlignment="Center" />
+                            <Border Height="4" Background="{DynamicResource SliderTrackBg}" CornerRadius="2" VerticalAlignment="Center" />
                             <Track x:Name="PART_Track">
                                 <Track.DecreaseRepeatButton>
                                     <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
@@ -288,7 +307,7 @@
                                     <Thumb Width="12" Height="12" Focusable="False">
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
-                                                <Ellipse x:Name="dot" Fill="#FFF8FAFC" Stroke="#FF38BDF8" StrokeThickness="2" />
+                                                <Ellipse x:Name="dot" Fill="#FFFFFFFF" Stroke="{DynamicResource AccentCyan}" StrokeThickness="2" />
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsMouseOver" Value="True">
                                                         <Setter TargetName="dot" Property="Width" Value="14" />
@@ -306,9 +325,9 @@
             </Setter>
         </Style>
 
-        <!-- Minimalist Dark CheckBox -->
+        <!-- Minimalist Theme-Aware CheckBox -->
         <Style x:Key="DarkCheck" TargetType="CheckBox">
-            <Setter Property="Foreground" Value="#FF94A3B8" />
+            <Setter Property="Foreground" Value="{DynamicResource TextDim}" />
             <Setter Property="FontSize" Value="10.5" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
@@ -316,23 +335,23 @@
                     <ControlTemplate TargetType="CheckBox">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border x:Name="box" Width="13" Height="13" CornerRadius="3"
-                                    Background="#FF0D1422" BorderBrush="#FF334766" BorderThickness="1"
+                                    Background="{DynamicResource InputBg}" BorderBrush="{DynamicResource BorderBright}" BorderThickness="1"
                                     Margin="0,0,5,0" VerticalAlignment="Center">
                                 <Path x:Name="mark" Data="M 2.5 6.5 L 5.2 9.2 L 10.2 3.5"
-                                      Stroke="#FF06101B" StrokeThickness="1.8"
+                                      Stroke="{DynamicResource CheckMarkFg}" StrokeThickness="1.8"
                                       Visibility="Collapsed" />
                             </Border>
                             <ContentPresenter VerticalAlignment="Center" />
                         </StackPanel>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="box" Property="Background" Value="#FF38BDF8" />
-                                <Setter TargetName="box" Property="BorderBrush" Value="#FF38BDF8" />
+                                <Setter TargetName="box" Property="Background" Value="{DynamicResource AccentCyan}" />
+                                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource AccentCyan}" />
                                 <Setter TargetName="mark" Property="Visibility" Value="Visible" />
-                                <Setter Property="Foreground" Value="#FFE2E8F0" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextMain}" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="box" Property="BorderBrush" Value="#FF38BDF8" />
+                                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource AccentCyan}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -340,7 +359,7 @@
             </Setter>
         </Style>
 
-        <!-- Thin Dark ScrollBar -->
+        <!-- Thin Theme-Aware ScrollBar -->
         <Style TargetType="ScrollBar">
             <Setter Property="Width" Value="6" />
             <Setter Property="Background" Value="Transparent" />
@@ -352,7 +371,7 @@
                                 <Thumb>
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="Thumb">
-                                            <Border Background="#FF24344D" CornerRadius="3" Margin="1,0" />
+                                            <Border Background="{DynamicResource ScrollThumbBg}" CornerRadius="3" Margin="1,0" />
                                         </ControlTemplate>
                                     </Thumb.Template>
                                 </Thumb>
@@ -364,13 +383,13 @@
         </Style>
     </Window.Resources>
 
-    <Border Background="{StaticResource PanelBg}"
-            BorderBrush="{StaticResource BorderClr}"
+    <Border Background="{DynamicResource PanelBg}"
+            BorderBrush="{DynamicResource BorderBright}"
             BorderThickness="1"
             CornerRadius="14"
             Margin="10">
         <Border.Effect>
-            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.72" Color="#000000" />
+            <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.45" Color="#000000" />
         </Border.Effect>
 
         <Grid Margin="12">
@@ -391,21 +410,21 @@
                 <Image Grid.Column="0" Source="pack://application:,,,/Assets/app.ico"
                        Width="24" Height="24" Margin="0,0,9,0" VerticalAlignment="Center" />
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Text="Quick Audio Mixer" Foreground="{StaticResource TextMain}"
+                    <TextBlock Text="Quick Audio Mixer" Foreground="{DynamicResource TextMain}"
                                FontSize="13.5" FontWeight="SemiBold" />
                     <TextBlock x:Name="SubtitleText" Text="Live system &amp; per-app routing"
-                               Foreground="{StaticResource TextDim}" FontSize="10" />
+                               Foreground="{DynamicResource TextDim}" FontSize="10" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="OpenMapBtn" Style="{StaticResource DarkBtn}" Content="Open Map"
-                            Margin="0,0,5,0" BorderBrush="#FF38BDF8" Foreground="#FFBAE6FD" Padding="9,4" />
+                            Margin="0,0,5,0" BorderBrush="{DynamicResource AccentCyan}" Foreground="{DynamicResource OpenMapFg}" Padding="9,4" />
                     <Button x:Name="CloseBtn" Style="{StaticResource DarkBtn}" Content="×"
                             Padding="8,2" FontSize="13" />
                 </StackPanel>
             </Grid>
 
             <!-- Segmented Tabs: Apps | Devices -->
-            <Border Grid.Row="1" Background="#FF070C15" BorderBrush="#FF1C2940" BorderThickness="1"
+            <Border Grid.Row="1" Background="{DynamicResource TabTrackBg}" BorderBrush="{DynamicResource BorderClr}" BorderThickness="1"
                     CornerRadius="8" Padding="3" Margin="0,0,0,9">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -423,7 +442,7 @@
                     <!-- TAB 1: APPS & DEFAULT OUT/MIC -->
                     <StackPanel x:Name="AppsTabPanel">
                         <!-- Collapsible Default OUT Card -->
-                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource BorderClr}"
+                        <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderClr}"
                                 BorderThickness="1" CornerRadius="9" Padding="8,7" Margin="0,0,0,6">
                             <StackPanel>
                                 <Grid>
@@ -435,14 +454,14 @@
                                         <ColumnDefinition Width="28" />
                                     </Grid.ColumnDefinitions>
                                     <Button x:Name="MasterOutCollapseBtn" Grid.Column="0" Style="{StaticResource ChevronBtn}" Margin="0,0,2,0" ToolTip="Collapse / Expand Default Output" />
-                                    <TextBlock Grid.Column="1" Text="OUT" Foreground="#FF38BDF8" FontSize="9.5" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Text="OUT" Foreground="{DynamicResource AccentCyan}" FontSize="9.5" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
                                     <ComboBox x:Name="MasterOutCombo" Grid.Column="2" Style="{StaticResource DarkCombo}"
                                               DisplayMemberPath="Name" SelectedValuePath="Id" Margin="0,0,6,0" />
-                                    <TextBlock x:Name="MasterOutPct" Grid.Column="3" Text="100%" Foreground="{StaticResource TextMain}"
+                                    <TextBlock x:Name="MasterOutPct" Grid.Column="3" Text="100%" Foreground="{DynamicResource TextMain}"
                                                FontSize="10.5" FontFamily="Consolas" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,5,0" />
                                     <Button x:Name="MasterOutMuteBtn" Grid.Column="4" Style="{StaticResource DarkBtn}" Padding="4,3" ToolTip="Mute / Unmute Default Output" />
                                 </Grid>
-                                <Border Height="3" Background="#FF192438" CornerRadius="2" Margin="0,5,0,0">
+                                <Border Height="3" Background="{DynamicResource MeterTrackBg}" CornerRadius="2" Margin="0,5,0,0">
                                     <Border x:Name="MasterOutMeter" Height="3" Background="{StaticResource MeterBrush}"
                                             CornerRadius="2" HorizontalAlignment="Left" Width="0" />
                                 </Border>
@@ -454,7 +473,7 @@
                         </Border>
 
                         <!-- Collapsible Default MIC Card -->
-                        <Border Background="{StaticResource CardBg}" BorderBrush="{StaticResource BorderClr}"
+                        <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderClr}"
                                 BorderThickness="1" CornerRadius="9" Padding="8,7" Margin="0,0,0,9">
                             <StackPanel>
                                 <Grid>
@@ -466,19 +485,19 @@
                                         <ColumnDefinition Width="28" />
                                     </Grid.ColumnDefinitions>
                                     <Button x:Name="MasterInCollapseBtn" Grid.Column="0" Style="{StaticResource ChevronBtn}" Margin="0,0,2,0" ToolTip="Collapse / Expand Default Mic" />
-                                    <TextBlock Grid.Column="1" Text="MIC" Foreground="#FF34D399" FontSize="9.5" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Text="MIC" Foreground="{DynamicResource AccentGreen}" FontSize="9.5" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
                                     <ComboBox x:Name="MasterInCombo" Grid.Column="2" Style="{StaticResource DarkCombo}"
                                               DisplayMemberPath="Name" SelectedValuePath="Id" Margin="0,0,6,0" />
-                                    <TextBlock x:Name="MasterInPct" Grid.Column="3" Text="100%" Foreground="{StaticResource TextMain}"
+                                    <TextBlock x:Name="MasterInPct" Grid.Column="3" Text="100%" Foreground="{DynamicResource TextMain}"
                                                FontSize="10.5" FontFamily="Consolas" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,5,0" />
                                     <Button x:Name="MasterInMuteBtn" Grid.Column="4" Style="{StaticResource DarkBtn}" Padding="4,3" ToolTip="Mute / Unmute Default Microphone" />
                                 </Grid>
-                                <Border Height="3" Background="#FF192438" CornerRadius="2" Margin="0,5,0,0">
+                                <Border Height="3" Background="{DynamicResource MeterTrackBg}" CornerRadius="2" Margin="0,5,0,0">
                                     <Border x:Name="MasterInMeter" Height="3" Background="{StaticResource MeterBrush}"
                                             CornerRadius="2" HorizontalAlignment="Left" Width="0" />
                                 </Border>
                                 <StackPanel x:Name="MasterInBody" Margin="0,6,0,0">
-                                    <Slider x:Name="MasterInSlider" Style="{StaticResource DarkSlider}" Tag="#FF34D399" Minimum="0" Maximum="100" Value="100" Margin="0,0,0,5" />
+                                    <Slider x:Name="MasterInSlider" Style="{StaticResource DarkSlider}" Tag="{DynamicResource AccentGreen}" Minimum="0" Maximum="100" Value="100" Margin="0,0,0,5" />
                                     <WrapPanel x:Name="InEffectsBar" />
                                 </StackPanel>
                             </StackPanel>
@@ -488,7 +507,7 @@
                         <Grid Margin="2,0,2,6">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock x:Name="AppsHeaderText" Text="AUDIO APPS (0)"
-                                           Foreground="{StaticResource TextDim}" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                           Foreground="{DynamicResource TextDim}" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <Button x:Name="AppsToggleAllBtn" Style="{StaticResource DarkBtn}" Content="Collapse all"
                                         FontSize="9.5" Padding="6,2" Margin="7,0,0,0" ToolTip="Collapse or expand all app cards" />
                             </StackPanel>
@@ -509,7 +528,7 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button x:Name="DevOutSectionBtn" Style="{StaticResource ChevronBtn}" Margin="0,0,2,0" ToolTip="Collapse / Expand Output Devices" />
                                 <TextBlock x:Name="DevOutHeaderText" Text="OUTPUT DEVICES (0)"
-                                           Foreground="#FF38BDF8" FontSize="10" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
+                                           Foreground="{DynamicResource AccentCyan}" FontSize="10" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
                             </StackPanel>
                             <Button x:Name="DevToggleAllBtn" Style="{StaticResource DarkBtn}" Content="Expand all"
                                     HorizontalAlignment="Right" FontSize="9.5" Padding="6,2" ToolTip="Expand or collapse all individual device cards" />
@@ -521,7 +540,7 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button x:Name="DevInSectionBtn" Style="{StaticResource ChevronBtn}" Margin="0,0,2,0" ToolTip="Collapse / Expand Input Devices" />
                                 <TextBlock x:Name="DevInHeaderText" Text="INPUT DEVICES (0)"
-                                           Foreground="#FF34D399" FontSize="10" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
+                                           Foreground="{DynamicResource AccentGreen}" FontSize="10" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" />
                             </StackPanel>
                             <CheckBox x:Name="ShowDisabledDevChk" Style="{StaticResource DarkCheck}" Content="Show disabled"
                                       HorizontalAlignment="Right" IsChecked="True" ToolTip="Include disabled Windows endpoints" />
@@ -533,21 +552,21 @@
 
             <!-- Footer: Live DSP Engine Bar + Status + Global Duck / Mono -->
             <StackPanel Grid.Row="3" Margin="0,8,0,0">
-                <Border x:Name="DspStatusBar" Visibility="Collapsed" Margin="0,0,0,5" Background="#FF161329"
-                        BorderBrush="#FF5B4A99" BorderThickness="1" CornerRadius="7" Padding="8,4">
+                <Border x:Name="DspStatusBar" Visibility="Collapsed" Margin="0,0,0,5" Background="{DynamicResource DspBarBg}"
+                        BorderBrush="{DynamicResource DspBarBorder}" BorderThickness="1" CornerRadius="7" Padding="8,4">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="DspStatusText" Grid.Column="0" Text="DSP Active"
-                                   Foreground="#FFDDD6FE" FontSize="10" FontWeight="SemiBold" FontFamily="Consolas"
+                                   Foreground="{DynamicResource DspBarText}" FontSize="10" FontWeight="SemiBold" FontFamily="Consolas"
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
                         <Button x:Name="DspStopAllBtn" Grid.Column="1" Style="{StaticResource DarkBtn}" Content="■ Stop DSP"
                                 FontSize="9.5" Padding="7,2" ToolTip="Stop all running VST2/VST3/ASIO plugin pipelines" />
                     </Grid>
                 </Border>
-                <Border Background="#FF0E1626" BorderBrush="#FF1F2D45"
+                <Border Background="{DynamicResource FooterBg}" BorderBrush="{DynamicResource BorderClr}"
                         BorderThickness="1" CornerRadius="7" Padding="8,5">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -555,7 +574,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="StatusText" Grid.Column="0" Text="Ready — click icons to toggle individual effects."
-                                   Foreground="{StaticResource TextDim}" FontSize="10" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource TextDim}" FontSize="10" TextTrimming="CharacterEllipsis"
                                    VerticalAlignment="Center" Margin="0,0,6,0" />
                         <StackPanel x:Name="GlobalFxBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" />
                     </Grid>

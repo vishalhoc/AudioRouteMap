@@ -162,6 +162,10 @@ public partial class TrayMixerWindow : Window
             ApplyStaticCollapseStates();
         };
 
+        _activeTab = SettingsService.Current.TrayActiveTab == "devices" ? "devices" : "apps";
+        foreach (var k in SettingsService.Current.TrayCollapsedAppKeys ?? new()) _collapsedAppKeys.Add(k);
+        foreach (var id in SettingsService.Current.TrayExpandedDeviceIds ?? new()) _expandedDeviceIds.Add(id);
+
         AppsToggleAllBtn.Click += (_, _) =>
         {
             bool anyExpanded = _appWidgets.Any(kv => kv.Value.BodyPanel.Visibility == Visibility.Visible);
@@ -172,6 +176,7 @@ public partial class TrayMixerWindow : Window
                 kv.Value.BodyPanel.Visibility = anyExpanded ? Visibility.Collapsed : Visibility.Visible;
                 SetChevron(kv.Value.ChevronBtn, !anyExpanded);
             }
+            SettingsService.Update(s => s.TrayCollapsedAppKeys = _collapsedAppKeys.Take(200).ToList());
             UpdateAppsToggleAllLabel();
             AnchorToTrayBottom();
         };
@@ -186,12 +191,14 @@ public partial class TrayMixerWindow : Window
                 kv.Value.BodyPanel.Visibility = anyCollapsed ? Visibility.Visible : Visibility.Collapsed;
                 SetChevron(kv.Value.ChevronBtn, anyCollapsed);
             }
+            SettingsService.Update(s => s.TrayExpandedDeviceIds = _expandedDeviceIds.Take(200).ToList());
             UpdateDevToggleAllLabel();
             AnchorToTrayBottom();
         };
 
-        ShowDisabledDevChk.Checked += async (_, _) => { _lastDevSig = ""; await RefreshLiveAsync(); };
-        ShowDisabledDevChk.Unchecked += async (_, _) => { _lastDevSig = ""; await RefreshLiveAsync(); };
+        ShowDisabledDevChk.IsChecked = SettingsService.Current.TrayShowDisabledDevices;
+        ShowDisabledDevChk.Checked += async (_, _) => { SettingsService.Update(x => x.TrayShowDisabledDevices = true); _lastDevSig = ""; await RefreshLiveAsync(); };
+        ShowDisabledDevChk.Unchecked += async (_, _) => { SettingsService.Update(x => x.TrayShowDisabledDevices = false); _lastDevSig = ""; await RefreshLiveAsync(); };
 
         ActiveOnlyChk.IsChecked = SettingsService.Current.TrayActiveOnly;
         HideSelfChk.IsChecked = SettingsService.Current.TrayHideSelf;
@@ -332,6 +339,7 @@ public partial class TrayMixerWindow : Window
     {
         if (_activeTab == tab) return;
         _activeTab = tab;
+        SettingsService.Update(s => s.TrayActiveTab = tab);
         ApplyTabVisuals();
         if (tab == "devices") _lastDevSig = "";
         else _lastAppsSig = "";
@@ -343,16 +351,20 @@ public partial class TrayMixerWindow : Window
     private void ApplyTabVisuals()
     {
         bool isApps = _activeTab == "apps";
+        bool light = MainWindow.IsEffectiveLightTheme();
         AppsTabPanel.Visibility = isApps ? Visibility.Visible : Visibility.Collapsed;
         DevicesTabPanel.Visibility = isApps ? Visibility.Collapsed : Visibility.Visible;
 
-        TabAppsBtn.Background = isApps ? Rgb(22, 42, 68) : Brushes.Transparent;
-        TabAppsBtn.BorderBrush = isApps ? Argb(150, 56, 189, 248) : Brushes.Transparent;
-        TabAppsBtn.Foreground = isApps ? Rgb(186, 230, 253) : Rgb(148, 163, 184);
+        var activeBg = light ? Rgb(255, 255, 255) : Rgb(22, 42, 68);
+        var inactiveFg = light ? Rgb(71, 84, 103) : Rgb(159, 176, 199);
 
-        TabDevicesBtn.Background = !isApps ? Rgb(22, 42, 68) : Brushes.Transparent;
-        TabDevicesBtn.BorderBrush = !isApps ? Argb(150, 52, 211, 153) : Brushes.Transparent;
-        TabDevicesBtn.Foreground = !isApps ? Rgb(167, 243, 208) : Rgb(148, 163, 184);
+        TabAppsBtn.Background = isApps ? activeBg : Brushes.Transparent;
+        TabAppsBtn.BorderBrush = isApps ? (light ? Argb(180, 2, 132, 199) : Argb(150, 56, 189, 248)) : Brushes.Transparent;
+        TabAppsBtn.Foreground = isApps ? (light ? Rgb(3, 105, 161) : Rgb(186, 230, 253)) : inactiveFg;
+
+        TabDevicesBtn.Background = !isApps ? activeBg : Brushes.Transparent;
+        TabDevicesBtn.BorderBrush = !isApps ? (light ? Argb(180, 5, 150, 105) : Argb(150, 52, 211, 153)) : Brushes.Transparent;
+        TabDevicesBtn.Foreground = !isApps ? (light ? Rgb(4, 120, 87) : Rgb(167, 243, 208)) : inactiveFg;
     }
 
     private void ApplyStaticCollapseStates()
@@ -373,9 +385,26 @@ public partial class TrayMixerWindow : Window
         AnchorToTrayBottom();
     }
 
+    private static bool IsLight => MainWindow.IsEffectiveLightTheme();
+    private static Color CardBgClr => IsLight ? Color.FromRgb(255, 255, 255) : Color.FromRgb(19, 27, 41);
+    private static Color CardInactiveBgClr => IsLight ? Color.FromRgb(241, 245, 250) : Color.FromRgb(13, 19, 31);
+    private static Color ChipBgClr => IsLight ? Color.FromRgb(244, 246, 250) : Color.FromRgb(14, 21, 35);
+    private static Color BorderClrVal => IsLight ? Color.FromRgb(208, 217, 230) : Color.FromRgb(34, 48, 71);
+    private static Color TextMainClr => IsLight ? Color.FromRgb(16, 24, 40) : Color.FromRgb(234, 240, 248);
+    private static Color TextDimClr => IsLight ? Color.FromRgb(71, 84, 103) : Color.FromRgb(159, 176, 199);
+    private static Color TextMutedClr => IsLight ? Color.FromRgb(102, 112, 133) : Color.FromRgb(118, 137, 163);
+    private static Color MeterTrackClr => IsLight ? Color.FromRgb(220, 228, 239) : Color.FromRgb(28, 39, 59);
+    private static Color BtnBgClr => IsLight ? Color.FromRgb(255, 255, 255) : Color.FromRgb(23, 34, 53);
+    private static Color BtnBorderClr => IsLight ? Color.FromRgb(208, 217, 230) : Color.FromRgb(42, 59, 87);
+    private static Color DangerFgClr => IsLight ? Color.FromRgb(185, 28, 28) : Color.FromRgb(252, 165, 165);
+    private static Color OkFgClr => IsLight ? Color.FromRgb(4, 120, 87) : Color.FromRgb(134, 239, 172);
+    private static Color CyanClr => IsLight ? Color.FromRgb(2, 132, 199) : Color.FromRgb(56, 189, 248);
+    private static Color GreenClr => IsLight ? Color.FromRgb(5, 150, 105) : Color.FromRgb(45, 212, 167);
+    private static Color CyanTextClr => IsLight ? Color.FromRgb(3, 105, 161) : Color.FromRgb(186, 230, 253);
+
     private static void SetChevron(Button btn, bool expanded)
     {
-        btn.Content = MakeIcon(expanded ? ICO_CHEV_DOWN : ICO_CHEV_RIGHT, Color.FromRgb(148, 163, 184), 11);
+        btn.Content = MakeIcon(expanded ? ICO_CHEV_DOWN : ICO_CHEV_RIGHT, TextDimClr, 11);
     }
 
     private void UpdateAppsToggleAllLabel()
@@ -463,7 +492,8 @@ public partial class TrayMixerWindow : Window
     {
         bool known = activeState.HasValue;
         bool isOn = activeState == true;
-        Color fg = !known ? Color.FromRgb(100, 116, 139) : (forceAccent ? onColor : (isOn ? onColor : Color.FromRgb(148, 163, 184)));
+        bool light = IsLight;
+        Color fg = !known ? TextMutedClr : (forceAccent || isOn ? onColor : TextDimClr);
         var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         sp.Children.Add(MakeIcon(iconData, fg, 10.5));
         if (!string.IsNullOrEmpty(shortLabel))
@@ -485,11 +515,11 @@ public partial class TrayMixerWindow : Window
             ToolTip = tip,
             IsEnabled = known,
             Background = forceAccent
-                ? Argb(40, onColor.R, onColor.G, onColor.B)
-                : (isOn ? Argb(34, onColor.R, onColor.G, onColor.B) : Rgb(13, 20, 34)),
+                ? Argb((byte)(light ? 30 : 40), onColor.R, onColor.G, onColor.B)
+                : (isOn ? Argb((byte)(light ? 26 : 34), onColor.R, onColor.G, onColor.B) : new SolidColorBrush(ChipBgClr)),
             BorderBrush = forceAccent
                 ? Argb(170, onColor.R, onColor.G, onColor.B)
-                : (isOn ? Argb(135, onColor.R, onColor.G, onColor.B) : Rgb(34, 48, 71))
+                : (isOn ? Argb(135, onColor.R, onColor.G, onColor.B) : new SolidColorBrush(BorderClrVal))
         };
         if (known) btn.Click += (_, _) => onClick();
         return btn;
@@ -498,7 +528,7 @@ public partial class TrayMixerWindow : Window
     private void SetStatus(string msg, bool isErr = false)
     {
         StatusText.Text = msg;
-        StatusText.Foreground = isErr ? Rgb(252, 165, 165) : Rgb(148, 163, 184);
+        StatusText.Foreground = new SolidColorBrush(isErr ? DangerFgClr : TextDimClr);
     }
 
     private static double PeakToWidth(float peak, double maxW)
@@ -511,9 +541,9 @@ public partial class TrayMixerWindow : Window
     private void UpdateMuteIconButton(Button btn, bool muted)
     {
         btn.Content = MakeIcon(muted ? ICO_VOL_OFF : ICO_VOL_ON,
-            muted ? Color.FromRgb(252, 165, 165) : Color.FromRgb(226, 232, 240), 11.5);
-        btn.Background = muted ? Argb(48, 248, 113, 113) : Rgb(22, 34, 54);
-        btn.BorderBrush = muted ? Argb(165, 248, 113, 113) : Rgb(41, 58, 85);
+            muted ? DangerFgClr : TextMainClr, 11.5);
+        btn.Background = muted ? Argb((byte)(IsLight ? 36 : 48), 220, 38, 38) : new SolidColorBrush(BtnBgClr);
+        btn.BorderBrush = muted ? Argb(165, 220, 38, 38) : new SolidColorBrush(BtnBorderClr);
         btn.ToolTip = muted ? "Unmute" : "Mute";
     }
 
@@ -678,12 +708,12 @@ public partial class TrayMixerWindow : Window
                 var sessions = snap.Sessions
                     .Where(s => !hideSelf || (s.ProcessId != selfPid && !string.Equals(s.ProcessName, "AudioRouteMap", StringComparison.OrdinalIgnoreCase)))
                     .Where(s => !hideSys || (!s.IsSystemSounds && s.ProcessId != 0))
-                    .Where(s => !activeOnly || s.State == "Active" || s.PeakLevel > 0.00005f)
-                    .GroupBy(s => s.ProcessId > 0 ? s.ProcessId.ToString() : "SYSTEM_SOUNDS")
+                    .Where(s => !activeOnly || s.State == "Active" || s.PeakLevel > AudioGraphBuilder.LiveSignalThreshold)
+                    .GroupBy(s => $"{(s.ProcessId > 0 ? s.ProcessId.ToString() : "SYSTEM_SOUNDS")}|{s.DataFlow}")
                     .Select(g => g.OrderByDescending(x => x.PeakLevel).ThenByDescending(x => x.State == "Active").First())
-                    .OrderByDescending(s => s.PeakLevel > 0.00005f)
+                    .OrderByDescending(s => s.PeakLevel > AudioGraphBuilder.LiveSignalThreshold)
                     .ThenByDescending(s => s.State == "Active")
-                    .ThenBy(s => s.ProcessName)
+                    .ThenBy(s => string.IsNullOrWhiteSpace(s.FriendlyAppName) ? s.ProcessName : s.FriendlyAppName)
                     .ToList();
 
                 TabAppsBtn.Content = $"Apps ({sessions.Count})";
@@ -719,7 +749,7 @@ public partial class TrayMixerWindow : Window
                             w.IsMuted = s.IsMuted;
                             UpdateMuteIconButton(w.MuteBtn, s.IsMuted);
                             w.MeterBar.Width = PeakToWidth(s.PeakLevel, Math.Max(160, ActualWidth - 52));
-                            bool live = s.PeakLevel > 0.00005f;
+                            bool live = s.PeakLevel > AudioGraphBuilder.LiveSignalThreshold;
                             w.LiveDot.Fill = live ? BrushLive : (s.State == "Active" ? BrushCyan : BrushIdle);
                             w.StateText.Text = live ? "LIVE" : s.State.ToUpperInvariant();
                             w.StateText.Foreground = live ? BrushLive : BrushDim;
@@ -811,13 +841,14 @@ public partial class TrayMixerWindow : Window
 
         foreach (var s in sessions)
         {
-            bool live = s.PeakLevel > 0.00005f;
+            bool live = s.PeakLevel > AudioGraphBuilder.LiveSignalThreshold;
             bool isExpanded = !_collapsedAppKeys.Contains(s.Key);
+            string dispName = string.IsNullOrWhiteSpace(s.FriendlyAppName) ? s.ProcessName : s.FriendlyAppName;
 
             var card = new Border
             {
-                Background = Rgb(17, 26, 43),
-                BorderBrush = Rgb(34, 48, 71),
+                Background = new SolidColorBrush(CardBgClr),
+                BorderBrush = new SolidColorBrush(BorderClrVal),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(8, 6, 8, 7),
@@ -847,6 +878,7 @@ public partial class TrayMixerWindow : Window
                 bool nowExp = bodyPanel.Visibility != Visibility.Visible;
                 if (nowExp) _collapsedAppKeys.Remove(s.Key);
                 else _collapsedAppKeys.Add(s.Key);
+                SettingsService.Update(cfg => cfg.TrayCollapsedAppKeys = _collapsedAppKeys.Take(200).ToList());
                 bodyPanel.Visibility = nowExp ? Visibility.Visible : Visibility.Collapsed;
                 SetChevron(chevBtn, nowExp);
                 UpdateAppsToggleAllLabel();
@@ -864,20 +896,48 @@ public partial class TrayMixerWindow : Window
                 VerticalAlignment = VerticalAlignment.Center
             };
             titleStack.Children.Add(liveDot);
+            if (!string.IsNullOrEmpty(s.IconDataUrl) && s.IconDataUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    int comma = s.IconDataUrl.IndexOf(',');
+                    if (comma > 0)
+                    {
+                        byte[] bytes = Convert.FromBase64String(s.IconDataUrl[(comma + 1)..]);
+                        var bmp = new System.Windows.Media.Imaging.BitmapImage();
+                        using (var ms = new System.IO.MemoryStream(bytes))
+                        {
+                            bmp.BeginInit();
+                            bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                            bmp.StreamSource = ms;
+                            bmp.EndInit();
+                            bmp.Freeze();
+                        }
+                        titleStack.Children.Add(new System.Windows.Controls.Image
+                        {
+                            Source = bmp,
+                            Width = 14, Height = 14,
+                            Margin = new Thickness(0, 0, 5, 0),
+                            VerticalAlignment = VerticalAlignment.Center
+                        });
+                    }
+                }
+                catch (Exception ex) { AppLog.Trace("TrayMixer.Icon", ex); }
+            }
             titleStack.Children.Add(new TextBlock
             {
-                Text = s.ProcessName,
-                Foreground = Rgb(241, 245, 249),
+                Text = dispName,
+                Foreground = new SolidColorBrush(TextMainClr),
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                MaxWidth = 155,
+                MaxWidth = 148,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
             titleStack.Children.Add(new TextBlock
             {
-                Text = $" · {s.ProcessId}",
-                Foreground = Rgb(100, 116, 139),
-                FontSize = 9.5,
+                Text = $" · {(s.DataFlow == "Capture" ? "IN" : "OUT")} · {s.ProcessId}",
+                Foreground = new SolidColorBrush(TextMutedClr),
+                FontSize = 9,
                 FontFamily = new FontFamily("Consolas"),
                 VerticalAlignment = VerticalAlignment.Center
             });
@@ -908,9 +968,8 @@ public partial class TrayMixerWindow : Window
             };
             resetBtn.Click += async (_, _) =>
             {
-                var r1 = await Task.Run(() => _config.SetAppAudioEndpoint((uint)s.ProcessId, "Render", ""));
-                var r2 = await Task.Run(() => _config.SetAppAudioEndpoint((uint)s.ProcessId, "Capture", ""));
-                SetStatus(r1.ok || r2.ok ? $"Reset {s.ProcessName} to System Default." : r1.message, !(r1.ok || r2.ok));
+                var r = await Task.Run(() => _config.SetAppAudioEndpoint((uint)s.ProcessId, s.DataFlow == "Capture" ? "Capture" : "Render", ""));
+                SetStatus(r.ok ? $"Reset {dispName} ({s.DataFlow}) to System Default." : r.message, !r.ok);
                 _lastAppsSig = "";
                 await RefreshLiveAsync();
             };
@@ -920,7 +979,7 @@ public partial class TrayMixerWindow : Window
             var pctTxt = new TextBlock
             {
                 Text = $"{Math.Round(s.VolumeScalar * 100)}%",
-                Foreground = Rgb(226, 232, 240),
+                Foreground = new SolidColorBrush(TextMainClr),
                 FontSize = 10,
                 FontFamily = new FontFamily("Consolas"),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -942,8 +1001,8 @@ public partial class TrayMixerWindow : Window
             root.Children.Add(topGrid);
 
             // Always-visible live gradient peak meter
-            var meterTrack = new Border { Height = 3, Background = Rgb(25, 36, 56), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 5, 0, 0) };
-            var meterBar = new Border { Height = 3, Background = (Brush)FindResource("MeterBrush"), CornerRadius = new CornerRadius(2), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = PeakToWidth(s.PeakLevel, 370) };
+            var meterTrack = new Border { Height = 3, Background = new SolidColorBrush(MeterTrackClr), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 5, 0, 0) };
+            var meterBar = new Border { Height = 3, Background = (Brush)FindResource("MeterBrush"), CornerRadius = new CornerRadius(2), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = PeakToWidth(s.PeakLevel, Math.Max(160, (ActualWidth > 0 ? ActualWidth : 448) - 52)) };
             meterTrack.Child = meterBar;
             root.Children.Add(meterTrack);
 
@@ -965,6 +1024,13 @@ public partial class TrayMixerWindow : Window
                 if (!r.ok) SetStatus(r.message, true);
             };
             slider.ValueChanged += (_, _) => pctTxt.Text = $"{Math.Round(slider.Value)}%";
+            slider.PreviewMouseWheel += async (_, e) =>
+            {
+                slider.Value = Math.Clamp(slider.Value + (e.Delta > 0 ? 4 : -4), 0, 100);
+                e.Handled = true;
+                float v = (float)(slider.Value / 100.0);
+                await Task.Run(() => _config.SetSessionVolume(s.EndpointId, s.ProcessId, s.SessionInstanceIdentifier, v, null));
+            };
             bodyPanel.Children.Add(slider);
 
             var effOut = renderEps.FirstOrDefault(e => e.Id == s.PersistedOutputEndpointId) ?? defOut;
@@ -1086,7 +1152,7 @@ public partial class TrayMixerWindow : Window
             return;
         }
 
-        var accent = isOutput ? Color.FromRgb(56, 189, 248) : Color.FromRgb(52, 211, 153);
+        var accent = isOutput ? CyanClr : GreenClr;
 
         foreach (var ep in endpoints)
         {
@@ -1098,8 +1164,8 @@ public partial class TrayMixerWindow : Window
             var card = new Border
             {
                 Tag = ep.Id,
-                Background = isActive ? Rgb(17, 26, 43) : Rgb(13, 19, 31),
-                BorderBrush = (ep.IsDefaultConsole || ep.IsDefaultCommunications) ? Argb(115, accent.R, accent.G, accent.B) : Rgb(34, 48, 71),
+                Background = new SolidColorBrush(isActive ? CardBgClr : CardInactiveBgClr),
+                BorderBrush = (ep.IsDefaultConsole || ep.IsDefaultCommunications) ? Argb(145, accent.R, accent.G, accent.B) : new SolidColorBrush(BorderClrVal),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(8, 5, 8, 6),
@@ -1129,6 +1195,7 @@ public partial class TrayMixerWindow : Window
                 bool nowExp = bodyPanel.Visibility != Visibility.Visible;
                 if (nowExp) _expandedDeviceIds.Add(ep.Id);
                 else _expandedDeviceIds.Remove(ep.Id);
+                SettingsService.Update(cfg => cfg.TrayExpandedDeviceIds = _expandedDeviceIds.Take(200).ToList());
                 bodyPanel.Visibility = nowExp ? Visibility.Visible : Visibility.Collapsed;
                 SetChevron(chevBtn, nowExp);
                 UpdateDevToggleAllLabel();
@@ -1141,7 +1208,7 @@ public partial class TrayMixerWindow : Window
             var liveDot = new Ellipse
             {
                 Width = 6.5, Height = 6.5,
-                Fill = !isActive ? Rgb(100, 116, 139) : ((ep.PeakMeter?.MasterPeak ?? 0) > 0.00005f ? Rgb(52, 211, 153) : new SolidColorBrush(accent)),
+                Fill = !isActive ? Rgb(100, 116, 139) : ((ep.PeakMeter?.MasterPeak ?? 0) > AudioGraphBuilder.LiveSignalThreshold ? Rgb(52, 211, 153) : new SolidColorBrush(accent)),
                 Margin = new Thickness(0, 0, 6, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -1149,7 +1216,7 @@ public partial class TrayMixerWindow : Window
             titleStack.Children.Add(new TextBlock
             {
                 Text = ep.FriendlyName,
-                Foreground = isActive ? Rgb(241, 245, 249) : Rgb(148, 163, 184),
+                Foreground = new SolidColorBrush(isActive ? TextMainClr : TextDimClr),
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 MaxWidth = 225,
@@ -1168,8 +1235,8 @@ public partial class TrayMixerWindow : Window
             {
                 var badge = new Border
                 {
-                    Background = !isActive ? Rgb(30, 41, 59) : Argb(38, accent.R, accent.G, accent.B),
-                    BorderBrush = !isActive ? Rgb(71, 85, 105) : Argb(135, accent.R, accent.G, accent.B),
+                    Background = !isActive ? new SolidColorBrush(ChipBgClr) : Argb((byte)(IsLight ? 28 : 38), accent.R, accent.G, accent.B),
+                    BorderBrush = !isActive ? new SolidColorBrush(BorderClrVal) : Argb(140, accent.R, accent.G, accent.B),
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(4),
                     Padding = new Thickness(4, 1, 4, 1),
@@ -1181,7 +1248,7 @@ public partial class TrayMixerWindow : Window
                         FontSize = 8,
                         FontFamily = new FontFamily("Consolas"),
                         FontWeight = FontWeights.Bold,
-                        Foreground = !isActive ? Rgb(148, 163, 184) : new SolidColorBrush(accent)
+                        Foreground = !isActive ? new SolidColorBrush(TextMutedClr) : new SolidColorBrush(accent)
                     }
                 };
                 Grid.SetColumn(badge, 2);
@@ -1191,7 +1258,7 @@ public partial class TrayMixerWindow : Window
             var pctTxt = new TextBlock
             {
                 Text = isActive ? $"{pctVal}%" : "—",
-                Foreground = Rgb(226, 232, 240),
+                Foreground = new SolidColorBrush(TextMainClr),
                 FontSize = 10,
                 FontFamily = new FontFamily("Consolas"),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1214,8 +1281,8 @@ public partial class TrayMixerWindow : Window
             root.Children.Add(topGrid);
 
             // Always-visible compact live meter
-            var meterTrack = new Border { Height = 2.5, Background = Rgb(25, 36, 56), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 4, 0, 0) };
-            var meterBar = new Border { Height = 2.5, Background = (Brush)FindResource("MeterBrush"), CornerRadius = new CornerRadius(2), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = PeakToWidth(ep.PeakMeter?.MasterPeak ?? 0f, 370) };
+            var meterTrack = new Border { Height = 2.5, Background = new SolidColorBrush(MeterTrackClr), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 4, 0, 0) };
+            var meterBar = new Border { Height = 2.5, Background = (Brush)FindResource("MeterBrush"), CornerRadius = new CornerRadius(2), HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = PeakToWidth(ep.PeakMeter?.MasterPeak ?? 0f, Math.Max(160, (ActualWidth > 0 ? ActualWidth : 448) - 52)) };
             meterTrack.Child = meterBar;
             root.Children.Add(meterTrack);
 
@@ -1229,7 +1296,7 @@ public partial class TrayMixerWindow : Window
             bodyPanel.Children.Add(new TextBlock
             {
                 Text = srLine,
-                Foreground = Rgb(186, 230, 253),
+                Foreground = new SolidColorBrush(CyanTextClr),
                 FontSize = 9.5,
                 FontFamily = new FontFamily("Consolas"),
                 Margin = new Thickness(0, 0, 0, string.IsNullOrEmpty(subMeta) ? 5 : 1)
@@ -1274,6 +1341,14 @@ public partial class TrayMixerWindow : Window
                 if (!r.ok) SetStatus(r.message, true);
             };
             slider.ValueChanged += (_, _) => pctTxt.Text = $"{Math.Round(slider.Value)}%";
+            slider.PreviewMouseWheel += async (_, e) =>
+            {
+                if (!isActive) return;
+                slider.Value = Math.Clamp(slider.Value + (e.Delta > 0 ? 2 : -2), 0, 100);
+                e.Handled = true;
+                float v = (float)(slider.Value / 100.0);
+                await Task.Run(() => _config.SetEndpointVolume(ep.Id, v, null));
+            };
             bodyPanel.Children.Add(slider);
             bodyPanel.Children.Add(dbTxt);
 
@@ -1290,9 +1365,9 @@ public partial class TrayMixerWindow : Window
                     Margin = new Thickness(0, 0, 4, 2),
                     ToolTip = tip,
                     IsEnabled = isActive,
-                    Background = isOn ? Argb(42, accent.R, accent.G, accent.B) : Rgb(13, 20, 34),
-                    BorderBrush = isOn ? Argb(165, accent.R, accent.G, accent.B) : Rgb(34, 48, 71),
-                    Foreground = isOn ? new SolidColorBrush(accent) : Rgb(203, 213, 225)
+                    Background = isOn ? Argb((byte)(IsLight ? 28 : 42), accent.R, accent.G, accent.B) : new SolidColorBrush(ChipBgClr),
+                    BorderBrush = isOn ? Argb(165, accent.R, accent.G, accent.B) : new SolidColorBrush(BorderClrVal),
+                    Foreground = isOn ? new SolidColorBrush(accent) : new SolidColorBrush(TextDimClr)
                 };
                 b.Click += (_, _) => _ = RunAndRefresh(() => _config.SetDefaultEndpoint(ep.Id, role));
                 return b;
@@ -1309,7 +1384,7 @@ public partial class TrayMixerWindow : Window
                 Padding = new Thickness(7, 2.5, 7, 2.5),
                 Margin = new Thickness(0, 0, 0, 2),
                 ToolTip = isActive ? "Disable Windows audio endpoint" : "Enable Windows audio endpoint",
-                Foreground = isActive ? Rgb(252, 165, 165) : Rgb(134, 239, 172),
+                Foreground = new SolidColorBrush(isActive ? DangerFgClr : OkFgClr),
                 BorderBrush = isActive ? Argb(120, 248, 113, 113) : Argb(120, 74, 222, 128)
             };
             enBtn.Click += (_, _) => _ = RunAndRefresh(() => _config.SetEndpointEnabled(ep.Id, !isActive));
@@ -1396,32 +1471,78 @@ public partial class TrayMixerWindow : Window
             SolidColorBrush B(byte r, byte g, byte b) => new(Color.FromRgb(r, g, b));
             if (light)
             {
-                Resources["PanelBg"] = B(0xF8, 0xFA, 0xFC);
+                Resources["PanelBg"] = B(0xF4, 0xF6, 0xFA);
                 Resources["CardBg"] = B(0xFF, 0xFF, 0xFF);
-                Resources["CardBgHover"] = B(0xF1, 0xF5, 0xF9);
-                Resources["BorderClr"] = B(0xCB, 0xD5, 0xE1);
-                Resources["BorderBright"] = B(0x94, 0xA3, 0xB8);
-                Resources["TextMain"] = B(0x0F, 0x17, 0x2A);
-                Resources["TextDim"] = B(0x47, 0x55, 0x69);
-                Resources["TextMuted"] = B(0x64, 0x74, 0x8B);
+                Resources["CardBgHover"] = B(0xF1, 0xF5, 0xFB);
+                Resources["InputBg"] = B(0xEE, 0xF2, 0xF8);
+                Resources["TabTrackBg"] = B(0xE8, 0xEE, 0xF6);
+                Resources["FooterBg"] = B(0xFF, 0xFF, 0xFF);
+                Resources["DspBarBg"] = B(0xED, 0xE9, 0xFE);
+                Resources["DspBarBorder"] = B(0x7C, 0x3A, 0xED);
+                Resources["DspBarText"] = B(0x5B, 0x21, 0xB6);
+                Resources["BtnBg"] = B(0xFF, 0xFF, 0xFF);
+                Resources["BtnBgHover"] = B(0xEE, 0xF4, 0xFB);
+                Resources["BtnBorder"] = B(0xD0, 0xD9, 0xE6);
+                Resources["BtnBorderHover"] = B(0x9A, 0xAA, 0xC0);
+                Resources["ChipBg"] = B(0xF4, 0xF6, 0xFA);
+                Resources["MeterTrackBg"] = B(0xDC, 0xE4, 0xEF);
+                Resources["SliderTrackBg"] = B(0xCB, 0xD5, 0xE1);
+                Resources["ScrollThumbBg"] = B(0xB6, 0xC4, 0xD6);
+                Resources["ComboHoverBg"] = B(0xEE, 0xF4, 0xFB);
+                Resources["ComboSelectedBg"] = B(0xE0, 0xF2, 0xFE);
+                Resources["ComboSelectedFg"] = B(0x03, 0x69, 0xA1);
+                Resources["OpenMapFg"] = B(0x03, 0x69, 0xA1);
+                Resources["BorderClr"] = B(0xD0, 0xD9, 0xE6);
+                Resources["BorderBright"] = B(0x9A, 0xAA, 0xC0);
+                Resources["TextMain"] = B(0x10, 0x18, 0x28);
+                Resources["TextDim"] = B(0x47, 0x54, 0x67);
+                Resources["TextMuted"] = B(0x66, 0x70, 0x85);
                 Resources["AccentCyan"] = B(0x02, 0x84, 0xC7);
                 Resources["AccentGreen"] = B(0x05, 0x96, 0x69);
                 Resources["DangerClr"] = B(0xDC, 0x26, 0x26);
+                Resources["CheckMarkFg"] = B(0xFF, 0xFF, 0xFF);
             }
             else
             {
-                Resources["PanelBg"] = B(0x0B, 0x11, 0x1C);
-                Resources["CardBg"] = B(0x11, 0x1A, 0x2B);
-                Resources["CardBgHover"] = B(0x16, 0x22, 0x38);
+                Resources["PanelBg"] = B(0x08, 0x0B, 0x12);
+                Resources["CardBg"] = B(0x13, 0x1B, 0x29);
+                Resources["CardBgHover"] = B(0x1C, 0x28, 0x3C);
+                Resources["InputBg"] = B(0x0A, 0x0F, 0x18);
+                Resources["TabTrackBg"] = B(0x0A, 0x0F, 0x18);
+                Resources["FooterBg"] = B(0x0E, 0x13, 0x1D);
+                Resources["DspBarBg"] = B(0x1A, 0x14, 0x30);
+                Resources["DspBarBorder"] = B(0x6D, 0x5A, 0xA8);
+                Resources["DspBarText"] = B(0xDD, 0xD6, 0xFE);
+                Resources["BtnBg"] = B(0x17, 0x22, 0x35);
+                Resources["BtnBgHover"] = B(0x21, 0x31, 0x4C);
+                Resources["BtnBorder"] = B(0x2A, 0x3B, 0x57);
+                Resources["BtnBorderHover"] = B(0x3E, 0x56, 0x7B);
+                Resources["ChipBg"] = B(0x0E, 0x15, 0x23);
+                Resources["MeterTrackBg"] = B(0x1C, 0x27, 0x3B);
+                Resources["SliderTrackBg"] = B(0x22, 0x30, 0x47);
+                Resources["ScrollThumbBg"] = B(0x2A, 0x3C, 0x58);
+                Resources["ComboHoverBg"] = B(0x1D, 0x2E, 0x49);
+                Resources["ComboSelectedBg"] = B(0x1A, 0x3A, 0x5A);
+                Resources["ComboSelectedFg"] = B(0x7D, 0xD3, 0xFC);
+                Resources["OpenMapFg"] = B(0xBA, 0xE6, 0xFD);
                 Resources["BorderClr"] = B(0x22, 0x30, 0x47);
-                Resources["BorderBright"] = B(0x33, 0x47, 0x66);
-                Resources["TextMain"] = B(0xF1, 0xF5, 0xF9);
-                Resources["TextDim"] = B(0x94, 0xA3, 0xB8);
-                Resources["TextMuted"] = B(0x64, 0x74, 0x8B);
+                Resources["BorderBright"] = B(0x34, 0x4A, 0x6B);
+                Resources["TextMain"] = B(0xEA, 0xF0, 0xF8);
+                Resources["TextDim"] = B(0x9F, 0xB0, 0xC7);
+                Resources["TextMuted"] = B(0x76, 0x89, 0xA3);
                 Resources["AccentCyan"] = B(0x38, 0xBD, 0xF8);
-                Resources["AccentGreen"] = B(0x34, 0xD3, 0x99);
-                Resources["DangerClr"] = B(0xF8, 0x71, 0x71);
+                Resources["AccentGreen"] = B(0x2D, 0xD4, 0xA7);
+                Resources["DangerClr"] = B(0xF8, 0x6C, 0x6C);
+                Resources["CheckMarkFg"] = B(0x06, 0x10, 0x1B);
             }
+            ApplyTabVisuals();
+            ApplyStaticCollapseStates();
+            UpdateMuteIconButton(MasterOutMuteBtn, _defaultOutMuted);
+            UpdateMuteIconButton(MasterInMuteBtn, _defaultInMuted);
+            _lastAppsSig = "";
+            _lastDevSig = "";
+            _lastFxSig = "";
+            if (IsVisible) _ = RefreshLiveAsync();
         }
         catch (Exception ex) { AppLog.Trace("TrayMixer.ApplyTheme", ex); }
     }

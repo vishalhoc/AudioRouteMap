@@ -181,6 +181,22 @@ internal sealed class AudioGraphBuilder
                 : (kd.IsVirtual
                     ? $"{(string.IsNullOrWhiteSpace(kd.FriendlyName) ? kd.ServiceName : kd.FriendlyName)}"
                     : (kd.ParentChain.FirstOrDefault()?.Name ?? kd.BusType));
+            if (kd.Bluetooth != null && !string.IsNullOrWhiteSpace(kd.Bluetooth.ProfileName))
+            {
+                string btShortProf = kd.Bluetooth.ProfileName.Contains("A2DP", StringComparison.OrdinalIgnoreCase) ? "A2DP"
+                    : (kd.Bluetooth.ProfileName.Contains("AVRCP", StringComparison.OrdinalIgnoreCase) ? "AVRCP"
+                    : (kd.Bluetooth.ProfileName.Contains("HFP", StringComparison.OrdinalIgnoreCase) ? "HFP"
+                    : (kd.Bluetooth.ProfileName.Contains("HSP", StringComparison.OrdinalIgnoreCase) ? "HSP"
+                    : kd.Bluetooth.ProfileName.Split(' ')[0])));
+                if (!hwTitle.Contains(btShortProf, StringComparison.OrdinalIgnoreCase))
+                    hwTitle = $"{hwTitle} · {btShortProf}";
+            }
+            else if (!kd.IsVirtual && !string.IsNullOrWhiteSpace(kd.FriendlyName))
+            {
+                string drvShort = kd.FriendlyName.Replace("Intel® Smart Sound Technology for ", "SST ").Replace("High Definition Audio", "HDA").Trim();
+                if (!string.IsNullOrWhiteSpace(drvShort) && !hwTitle.Contains(drvShort, StringComparison.OrdinalIgnoreCase))
+                    hwTitle = drvShort;
+            }
 
             string jackBit = jacks != null && jacks.Count > 0
                 ? (jacks.Count == 1
@@ -196,7 +212,7 @@ internal sealed class AudioGraphBuilder
                 : "";
             string hwSub = kd.Bluetooth != null
                 ? $"{kd.Bluetooth.ProfileName} · {kd.Bluetooth.MacAddress}{(string.IsNullOrEmpty(btConnBit) ? "" : $" · {btConnBit}")}"
-                : (kd.IsVirtual ? $"Virtual Bus · {kd.InstanceId}" : $"{kd.ParentChain.FirstOrDefault()?.InstanceId ?? kd.InstanceId}{jackBit}");
+                : (kd.IsVirtual ? $"Virtual Bus · {kd.InstanceId}" : $"{kd.ParentChain.FirstOrDefault()?.Name ?? kd.BusType}{jackBit}");
 
             string hwBadge = kd.Bluetooth != null
                 ? (kd.Bluetooth.ProfileName.Contains("A2DP", StringComparison.OrdinalIgnoreCase) ? "BT A2DP"
@@ -226,6 +242,8 @@ internal sealed class AudioGraphBuilder
                     ["BT Profile"] = kd.Bluetooth?.ProfileName ?? "",
                     ["BT Connected"] = kd.Bluetooth?.IsConnected.HasValue == true ? (kd.Bluetooth.IsConnected.Value ? "Yes" : "No") : "",
                     ["BT Battery"] = kd.Bluetooth?.BatteryPercent.HasValue == true ? $"{kd.Bluetooth.BatteryPercent.Value}%" : "",
+                    ["JackCount"] = jacks?.Count.ToString() ?? "0",
+                    ["JackPlugged"] = jacks != null ? jacks.Count(j => j.IsConnected).ToString() : "0",
                     ["Jacks"] = jacks != null && jacks.Count > 0
                         ? string.Join("; ", jacks.Select(j => $"{j.ConnectionType}/{j.GeoLocation}/{(j.IsConnected ? "Plugged" : "Unplugged")}"))
                         : ""
@@ -1601,7 +1619,13 @@ internal sealed class AudioGraphBuilder
             bool chMismatch = ep.MixFormat != null && ep.DeviceFormat != null && ep.MixFormat.Channels != ep.DeviceFormat.Channels;
             ep.AudiodgBypassStatus = ep.IsExclusiveInUse
                 ? $"Bypassed (Exclusive/KS{(string.IsNullOrWhiteSpace(ep.ExclusiveInUseBy) ? "" : $": {ep.ExclusiveInUseBy}")})"
-                : ((realSrc || chMismatch) ? "Shared Mixer + SRC Active" : "Shared Mixer (Bit-Exact SR)");
+                : (realSrc && chMismatch
+                    ? $"Shared Mixer + SRC + Ch Mix ({ep.MixFormat!.Channels}ch→{ep.DeviceFormat!.Channels}ch)"
+                    : (realSrc
+                        ? $"Shared Mixer + SRC ({ep.MixFormat!.SampleRate / 1000.0:0.#}k→{ep.DeviceFormat!.SampleRate / 1000.0:0.#}k)"
+                        : (chMismatch
+                            ? $"Shared Mixer + Ch Mix ({ep.MixFormat!.Channels}ch→{ep.DeviceFormat!.Channels}ch)"
+                            : "Shared Mixer (Bit-Exact SR)")));
 
             if (realSrc)
             {

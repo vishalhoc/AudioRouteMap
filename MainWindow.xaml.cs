@@ -46,6 +46,7 @@ public partial class MainWindow : Window
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
+        Closing += OnClosing;
         Closed += OnClosed;
 
         _pollTimer = new DispatcherTimer
@@ -64,7 +65,72 @@ public partial class MainWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
+        RestoreWindowBounds();
         ApplyWindowTheme();
+    }
+
+    private void RestoreWindowBounds()
+    {
+        try
+        {
+            var s = SettingsService.Current;
+            double vLeft = SystemParameters.VirtualScreenLeft;
+            double vTop = SystemParameters.VirtualScreenTop;
+            double vWidth = SystemParameters.VirtualScreenWidth;
+            double vHeight = SystemParameters.VirtualScreenHeight;
+
+            if (s.WindowWidth.HasValue && s.WindowHeight.HasValue &&
+                double.IsFinite(s.WindowWidth.Value) && double.IsFinite(s.WindowHeight.Value))
+            {
+                Width = Math.Clamp(s.WindowWidth.Value, MinWidth, Math.Max(MinWidth, vWidth));
+                Height = Math.Clamp(s.WindowHeight.Value, MinHeight, Math.Max(MinHeight, vHeight));
+            }
+            if (s.WindowLeft.HasValue && s.WindowTop.HasValue &&
+                double.IsFinite(s.WindowLeft.Value) && double.IsFinite(s.WindowTop.Value))
+            {
+                bool onScreen =
+                    s.WindowLeft.Value + Width > vLeft + 80 &&
+                    s.WindowLeft.Value < vLeft + vWidth - 80 &&
+                    s.WindowTop.Value >= vTop - 20 &&
+                    s.WindowTop.Value < vTop + vHeight - 60;
+                if (onScreen)
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Left = s.WindowLeft.Value;
+                    Top = s.WindowTop.Value;
+                }
+            }
+            if (s.WindowMaximized)
+                WindowState = WindowState.Maximized;
+        }
+        catch (Exception ex) { AppLog.Trace("MainWindow.RestoreBounds", ex); }
+    }
+
+    private void SaveWindowBounds()
+    {
+        try
+        {
+            bool isMax = WindowState == WindowState.Maximized;
+            var rect = (isMax || WindowState == WindowState.Minimized) ? RestoreBounds : new Rect(Left, Top, Width, Height);
+            if (!rect.IsEmpty && rect.Width >= MinWidth && rect.Height >= MinHeight &&
+                double.IsFinite(rect.Left) && double.IsFinite(rect.Top))
+            {
+                SettingsService.Update(s =>
+                {
+                    s.WindowWidth = Math.Round(rect.Width);
+                    s.WindowHeight = Math.Round(rect.Height);
+                    s.WindowLeft = Math.Round(rect.Left);
+                    s.WindowTop = Math.Round(rect.Top);
+                    s.WindowMaximized = isMax;
+                });
+            }
+        }
+        catch (Exception ex) { AppLog.Trace("MainWindow.SaveBounds", ex); }
+    }
+
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        SaveWindowBounds();
     }
 
     internal void ApplyWindowTheme()
@@ -77,18 +143,23 @@ public partial class MainWindow : Window
             {
                 int dark = useLight ? 0 : 1;
                 Win32AudioApis.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+                // Match Windows 11 native titlebar caption/text colors seamlessly to app theme (COLORREF 0x00BBGGRR)
+                int captionColor = useLight ? 0x00FAF6F4 : 0x00120B08;
+                int textColor = useLight ? 0x00281810 : 0x00F8F0EA;
+                Win32AudioApis.DwmSetWindowAttribute(hwnd, 35, ref captionColor, sizeof(int));
+                Win32AudioApis.DwmSetWindowAttribute(hwnd, 36, ref textColor, sizeof(int));
             }
             var bgColor = useLight
-                ? System.Windows.Media.Color.FromRgb(0xF3, 0xF6, 0xFB)
-                : System.Windows.Media.Color.FromRgb(0x0B, 0x0F, 0x17);
+                ? System.Windows.Media.Color.FromRgb(0xF4, 0xF6, 0xFA)
+                : System.Windows.Media.Color.FromRgb(0x08, 0x0B, 0x12);
             var bgBrush = new System.Windows.Media.SolidColorBrush(bgColor);
             Background = bgBrush;
             LoadingOverlay.Background = bgBrush;
             if (WebView != null)
             {
                 WebView.DefaultBackgroundColor = useLight
-                    ? System.Drawing.Color.FromArgb(0xF3, 0xF6, 0xFB)
-                    : System.Drawing.Color.FromArgb(0x0B, 0x0F, 0x17);
+                    ? System.Drawing.Color.FromArgb(0xF4, 0xF6, 0xFA)
+                    : System.Drawing.Color.FromArgb(0x08, 0x0B, 0x12);
             }
         }
         catch (Exception ex) { AppLog.Trace("MainWindow.ApplyTheme", ex); }
@@ -118,7 +189,7 @@ public partial class MainWindow : Window
                 "WebView2");
 
             var envOpts = new CoreWebView2EnvironmentOptions(
-                "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --enable-accelerated-2d-canvas");
+                "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --enable-accelerated-2d-canvas --enable-gpu-compositing --enable-features=CanvasOopRasterization");
             var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, envOpts);
             await WebView.EnsureCoreWebView2Async(env);
 
@@ -705,10 +776,18 @@ public partial class MainWindow : Window
                             var def = new AppSettings();
                             s.HideSelf = def.HideSelf; s.HideSystemSounds = def.HideSystemSounds;
                             s.GroupByApp = def.GroupByApp; s.GroupDevices = def.GroupDevices; s.GroupApps = def.GroupApps;
+                            s.AutoAlign = def.AutoAlign;
                             s.ShowOffline = def.ShowOffline; s.ShowLegacyMap = def.ShowLegacyMap;
                             s.ShowAsio = def.ShowAsio; s.ShowKs = def.ShowKs;
                             s.ShowLoadedApiLinks = def.ShowLoadedApiLinks; s.ShowRouterBridges = def.ShowRouterBridges;
                             s.FlowFilter = def.FlowFilter; s.PollIntervalMs = def.PollIntervalMs;
+                            s.ActiveTab = def.ActiveTab; s.InspectorWidth = def.InspectorWidth;
+                            s.MapZoom = null; s.MapPanX = null; s.MapPanY = null;
+                            s.AppFilter = def.AppFilter; s.ApiFilter = def.ApiFilter; s.EpFilter = def.EpFilter;
+                            s.Stage3Filter = def.Stage3Filter; s.Stage4Filter = def.Stage4Filter;
+                            s.Stage5Filter = def.Stage5Filter; s.Stage6Filter = def.Stage6Filter;
+                            s.LegacyHideUnmapped = def.LegacyHideUnmapped;
+                            s.ExpandedAsioIds.Clear();
                             s.AutoCheckUpdates = def.AutoCheckUpdates; s.Theme = def.Theme;
                             s.CloseToTray = def.CloseToTray; s.AutoStartTrayOnly = def.AutoStartTrayOnly;
                             s.ConfirmBeforeDelete = def.ConfirmBeforeDelete; s.CompactNodeCards = def.CompactNodeCards;
@@ -800,16 +879,74 @@ public partial class MainWindow : Window
                         }
                         return;
                     }
+                case "exportSettings":
+                    {
+                        string? dest = Dispatcher.Invoke(() =>
+                        {
+                            var dlg = new SaveFileDialog
+                            {
+                                Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
+                                FileName = $"audioroutemap-settings-{DateTime.Now:yyyyMMdd-HHmmss}.json"
+                            };
+                            return dlg.ShowDialog() == true ? dlg.FileName : null;
+                        });
+                        if (!string.IsNullOrWhiteSpace(dest))
+                            actionRes = SettingsService.ExportToFile(dest);
+                        else
+                            return;
+                        break;
+                    }
+                case "importSettings":
+                    {
+                        string? src = Dispatcher.Invoke(() =>
+                        {
+                            var dlg = new Microsoft.Win32.OpenFileDialog
+                            {
+                                Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*"
+                            };
+                            return dlg.ShowDialog() == true ? dlg.FileName : null;
+                        });
+                        if (!string.IsNullOrWhiteSpace(src))
+                        {
+                            var impRes = SettingsService.ImportFromFile(src);
+                            actionRes = impRes;
+                            if (impRes.ok)
+                            {
+                                ApplyWindowTheme();
+                                if (Application.Current is App curAppImp) curAppImp.ApplyThemeToTrayMixer();
+                                PushSettingsToWeb();
+                            }
+                        }
+                        else return;
+                        break;
+                    }
+                case "openSoundSettings":
+                    {
+                        try
+                        {
+                            string uri = GetStr(root, "uri", "ms-settings:sound");
+                            if (!uri.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase)) uri = "ms-settings:sound";
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                            {
+                                FileName = uri,
+                                UseShellExecute = true
+                            });
+                            return;
+                        }
+                        catch (Exception ex) { actionRes = (false, ex.Message); }
+                        break;
+                    }
                 case "saveSettings":
                     if (root.TryGetProperty("data", out var sd))
                     {
-                        SettingsService.Update(s =>
+                        var saveRes = SettingsService.Update(s =>
                         {
                             if (GetOptBool(sd, "hideSelf") is bool b1) s.HideSelf = b1;
                             if (GetOptBool(sd, "hideSystemSounds") is bool b2) s.HideSystemSounds = b2;
                             if (GetOptBool(sd, "groupByApp") is bool b3) s.GroupByApp = b3;
                             if (GetOptBool(sd, "groupDevices") is bool b4) s.GroupDevices = b4;
                             if (GetOptBool(sd, "groupApps") is bool b5) s.GroupApps = b5;
+                            if (GetOptBool(sd, "autoAlign") is bool bAa) s.AutoAlign = bAa;
                             if (GetOptBool(sd, "showOffline") is bool b6) s.ShowOffline = b6;
                             if (GetOptBool(sd, "showLegacyMap") is bool b7) s.ShowLegacyMap = b7;
                             if (GetOptBool(sd, "showAsio") is bool b8) s.ShowAsio = b8;
@@ -831,6 +968,19 @@ public partial class MainWindow : Window
                                 string th = (thEl.GetString() ?? "dark").ToLowerInvariant();
                                 if (th is "dark" or "light" or "system") s.Theme = th;
                             }
+                            if (sd.TryGetProperty("activeTab", out var tabEl) && tabEl.ValueKind == JsonValueKind.String)
+                            {
+                                string tab = (tabEl.GetString() ?? "map").ToLowerInvariant();
+                                if (tab is "map" or "endpoints" or "apos" or "legacy" or "drivers") s.ActiveTab = tab;
+                            }
+                            if (sd.TryGetProperty("inspectorWidth", out var iwEl) && iwEl.TryGetInt32(out int iw))
+                                s.InspectorWidth = Math.Clamp(iw, 320, 640);
+                            if (sd.TryGetProperty("mapZoom", out var mzEl) && mzEl.ValueKind == JsonValueKind.Number && double.IsFinite(mzEl.GetDouble()))
+                                s.MapZoom = Math.Clamp(mzEl.GetDouble(), 0.2, 2.5);
+                            if (sd.TryGetProperty("mapPanX", out var mxEl) && mxEl.ValueKind == JsonValueKind.Number && double.IsFinite(mxEl.GetDouble()))
+                                s.MapPanX = Math.Round(mxEl.GetDouble());
+                            if (sd.TryGetProperty("mapPanY", out var myEl) && myEl.ValueKind == JsonValueKind.Number && double.IsFinite(myEl.GetDouble()))
+                                s.MapPanY = Math.Round(myEl.GetDouble());
                             if (sd.TryGetProperty("flowFilter", out var v) && v.ValueKind == JsonValueKind.String) s.FlowFilter = v.GetString() ?? "all";
                             if (sd.TryGetProperty("pollIntervalMs", out v) && v.TryGetInt32(out int ms))
                             {
@@ -841,6 +991,16 @@ public partial class MainWindow : Window
                                 s.PinnedNodeIds = pnArr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(300).ToList();
                             if (sd.TryGetProperty("hiddenNodeIds", out var hnArr) && hnArr.ValueKind == JsonValueKind.Array)
                                 s.HiddenNodeIds = hnArr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(300).ToList();
+                            if (sd.TryGetProperty("expandedAsioIds", out var eaArr) && eaArr.ValueKind == JsonValueKind.Array)
+                                s.ExpandedAsioIds = eaArr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList();
+                            if (sd.TryGetProperty("appFilter", out var afEl) && afEl.ValueKind == JsonValueKind.String) s.AppFilter = afEl.GetString() ?? "all";
+                            if (sd.TryGetProperty("apiFilter", out var apfEl) && apfEl.ValueKind == JsonValueKind.String) s.ApiFilter = apfEl.GetString() ?? "all";
+                            if (sd.TryGetProperty("epFilter", out var epfEl) && epfEl.ValueKind == JsonValueKind.String) s.EpFilter = epfEl.GetString() ?? "all";
+                            if (sd.TryGetProperty("stage3Filter", out var s3El) && s3El.ValueKind == JsonValueKind.String) s.Stage3Filter = s3El.GetString() ?? "all";
+                            if (sd.TryGetProperty("stage4Filter", out var s4El) && s4El.ValueKind == JsonValueKind.String) s.Stage4Filter = s4El.GetString() ?? "all";
+                            if (sd.TryGetProperty("stage5Filter", out var s5El) && s5El.ValueKind == JsonValueKind.String) s.Stage5Filter = s5El.GetString() ?? "all";
+                            if (sd.TryGetProperty("stage6Filter", out var s6El) && s6El.ValueKind == JsonValueKind.String) s.Stage6Filter = s6El.GetString() ?? "all";
+                            if (GetOptBool(sd, "legacyHideUnmapped") is bool bLhu) s.LegacyHideUnmapped = bLhu;
                             if (sd.TryGetProperty("nodeOrder", out var noObj) && noObj.ValueKind == JsonValueKind.Object)
                             {
                                 var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -854,6 +1014,11 @@ public partial class MainWindow : Window
                         });
                         ApplyWindowTheme();
                         if (Application.Current is App curApp) curApp.ApplyThemeToTrayMixer();
+                        if (!saveRes.ok && _webReady && WebView.CoreWebView2 != null)
+                        {
+                            string failJson = JsonSerializer.Serialize(new { type = "actionResult", ok = false, message = $"Could not save settings: {saveRes.error}" }, _jsonOptions);
+                            WebView.CoreWebView2.PostWebMessageAsJson(failJson);
+                        }
                     }
                     return;
             }

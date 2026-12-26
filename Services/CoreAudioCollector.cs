@@ -258,20 +258,9 @@ internal sealed class CoreAudioCollector
                             };
 
                             InspectPolicyFormatAndPeriods(ep);
-                            if (ep.DataFlow == "Capture")
-                            {
-                                try
-                                {
-                                    using var fxKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
-                                        $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{shortGuid}\FxProperties");
-                                    if (fxKey != null)
-                                        ep.HasVoiceClarityApo = fxKey.GetValueNames()
-                                            .Any(vn => vn.Contains("9e6136e0-57ab-4949-b57a-3627be142855", StringComparison.OrdinalIgnoreCase));
-                                }
-                                catch (Exception ex) { AppLog.Trace("CoreAudioCollector#1", ex); }
-                                if (epState == "Active")
-                                    InspectMicTogglesQuick(dev, ep);
-                            }
+                            ReadFxModesAndVoiceClarity(ep.DataFlow, shortGuid, ep);
+                            if (ep.DataFlow == "Capture" && epState == "Active")
+                                InspectMicTogglesQuick(dev, ep);
 
                             if (epState == "Active")
                             {
@@ -496,6 +485,7 @@ internal sealed class CoreAudioCollector
         // 2. APO Pipeline from FxProperties Registry
         ep.ApoPipeline = _apoCollector.CollectEndpointApoPipeline(flowStr, shortGuid, ep.DisableSysFx);
         ApoRegistryCollector.PopulateEffectFlags(ep);
+        ReadFxModesAndVoiceClarity(flowStr, shortGuid, ep);
 
         // 2b. Full Endpoint Registry Keys
         if (!string.IsNullOrEmpty(shortGuid))
@@ -921,6 +911,53 @@ internal sealed class CoreAudioCollector
         }
 
         return list;
+    }
+
+    private static readonly Dictionary<string, string> KnownSignalModeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}"] = "Default",
+        ["{9E90EA20-B493-4FD1-A1A8-7E1361A956CF}"] = "Raw",
+        ["{98951333-B9CD-48B1-A0A3-FF40682D73F7}"] = "Communications",
+        ["{FC1CFC9B-B9D6-4CFA-B5E0-4BB2166878B2}"] = "Speech",
+        ["{4780004E-7133-41D8-8C74-660DADD2C0EE}"] = "Media",
+        ["{B26FEB0D-EC94-477C-9494-D1AB8E753F6E}"] = "Movie",
+        ["{9CF2A70B-F377-403B-BD6B-360863E0355C}"] = "Notification"
+    };
+
+    private static void ReadFxModesAndVoiceClarity(string flowStr, string shortGuid, AudioEndpointInfo ep)
+    {
+        if (string.IsNullOrEmpty(shortGuid)) return;
+        string flowFolder = flowStr == "Capture" ? "Capture" : "Render";
+        try
+        {
+            using var fxKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowFolder}\{shortGuid}\FxProperties");
+            if (fxKey == null) return;
+            var names = fxKey.GetValueNames();
+            if (ep.DataFlow == "Capture")
+                ep.HasVoiceClarityApo = names.Any(vn => vn.Contains("9e6136e0-57ab-4949-b57a-3627be142855", StringComparison.OrdinalIgnoreCase));
+
+            var modes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string vn in names)
+            {
+                if (!vn.StartsWith("{d3993a3f-99c2-4402-b5ec-a92a0367664b},", StringComparison.OrdinalIgnoreCase)) continue;
+                var val = fxKey.GetValue(vn);
+                IEnumerable<string> guids = val switch
+                {
+                    string[] arr => arr,
+                    string s => new[] { s },
+                    _ => Array.Empty<string>()
+                };
+                foreach (string g in guids)
+                {
+                    string clean = g.Trim();
+                    if (KnownSignalModeNames.TryGetValue(clean, out string? label))
+                        modes.Add(label);
+                }
+            }
+            ep.SignalProcessingModes = modes.OrderBy(m => m).ToList();
+        }
+        catch (Exception ex) { AppLog.Trace("CoreAudioCollector.ReadFxModes", ex); }
     }
 
     private static void InspectEndpointVolume(IMMDevice dev, AudioEndpointInfo ep)

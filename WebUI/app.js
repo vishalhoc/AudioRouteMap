@@ -303,7 +303,13 @@
       closeAllMenus(willOpen ? w : null);
       w.classList.toggle('open', willOpen);
       trigger.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) clampOpenMenuPopover(w);
     });
+  });
+  window.addEventListener('resize', () => {
+    const openWrap = document.querySelector('.menu-wrap.open');
+    if (openWrap) clampOpenMenuPopover(openWrap);
+    hideCtxMenu();
   });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.menu-wrap')) closeAllMenus();
@@ -439,42 +445,102 @@
     state.activeTab = btn.dataset.tab;
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
     document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === `view-${state.activeTab}`));
+    persistSettings();
     renderActiveView();
   });
 
-  function persistSettings() {
-    postCmd('saveSettings', {
-      data: {
-        hideSelf: state.hideSelf,
-        hideSystemSounds: state.hideSystemSounds,
-        groupByApp: state.groupByApp,
-        groupDevices: state.groupDevices,
-        groupApps: state.groupApps,
-        showOffline: state.showOffline,
-        showLegacyMap: state.showLegacyMap,
-        showAsio: state.showAsio,
-        showKs: state.showKs,
-        showLoadedApiLinks: state.showLoadedApiLinks,
-        showRouterBridges: state.showRouterBridges,
-        autoCheckUpdates: state.autoCheckUpdates !== false,
-        theme: state.theme || 'dark',
-        closeToTray: state.closeToTray !== false,
-        autoStartTrayOnly: state.autoStartTrayOnly !== false,
-        confirmBeforeDelete: state.confirmBeforeDelete !== false,
-        compactNodeCards: !!state.compactNodeCards,
-        autoFitOnFirstLoad: state.autoFitOnFirstLoad !== false,
-        showEdgeAnimations: state.showEdgeAnimations !== false,
-        smoothZoom: state.smoothZoom !== false,
-        showTooltips: state.showTooltips !== false,
-        diagnosticLogging: !!state.diagnosticLogging,
-        flowFilter: state.flowFilter,
-        pollIntervalMs: Number(intervalSelect?.value || 1500),
-        pinnedNodeIds: [...state.pinnedNodeIds],
-        hiddenNodeIds: [...state.hiddenNodeIds],
-        nodeOrder: state.nodeOrder || {}
+  function clampOpenMenuPopover(wrap) {
+    const pop = wrap?.querySelector('.dd-popover');
+    if (!pop) return;
+    pop.style.left = '';
+    pop.style.right = '';
+    requestAnimationFrame(() => {
+      if (!wrap.classList.contains('open')) return;
+      const r = pop.getBoundingClientRect();
+      const vw = window.innerWidth;
+      if (r.right > vw - 8) {
+        pop.style.left = 'auto';
+        pop.style.right = '0px';
+      }
+      const r2 = pop.getBoundingClientRect();
+      if (r2.left < 8) {
+        pop.style.right = 'auto';
+        pop.style.left = `${Math.max(0, 8 - wrap.getBoundingClientRect().left)}px`;
       }
     });
   }
+
+  let _persistTimer = null;
+  let _persistPending = false;
+  function buildSettingsPayload() {
+    return {
+      hideSelf: state.hideSelf,
+      hideSystemSounds: state.hideSystemSounds,
+      groupByApp: state.groupByApp,
+      groupDevices: state.groupDevices,
+      groupApps: state.groupApps,
+      autoAlign: state.autoAlign !== false,
+      showOffline: state.showOffline,
+      showLegacyMap: state.showLegacyMap,
+      showAsio: state.showAsio,
+      showKs: state.showKs,
+      showLoadedApiLinks: state.showLoadedApiLinks,
+      showRouterBridges: state.showRouterBridges,
+      autoCheckUpdates: state.autoCheckUpdates !== false,
+      theme: state.theme || 'dark',
+      activeTab: state.activeTab || 'map',
+      inspectorWidth: Math.round(state.inspectorWidth || 410),
+      mapZoom: Number.isFinite(state.zoom) ? Number(state.zoom.toFixed(4)) : 0.92,
+      mapPanX: Number.isFinite(state.panX) ? Math.round(state.panX) : 24,
+      mapPanY: Number.isFinite(state.panY) ? Math.round(state.panY) : 16,
+      closeToTray: state.closeToTray !== false,
+      autoStartTrayOnly: state.autoStartTrayOnly !== false,
+      confirmBeforeDelete: state.confirmBeforeDelete !== false,
+      compactNodeCards: !!state.compactNodeCards,
+      autoFitOnFirstLoad: state.autoFitOnFirstLoad !== false,
+      showEdgeAnimations: state.showEdgeAnimations !== false,
+      smoothZoom: state.smoothZoom !== false,
+      showTooltips: state.showTooltips !== false,
+      diagnosticLogging: !!state.diagnosticLogging,
+      flowFilter: state.flowFilter,
+      pollIntervalMs: Number(intervalSelect?.value || 1500),
+      pinnedNodeIds: [...state.pinnedNodeIds],
+      hiddenNodeIds: [...state.hiddenNodeIds],
+      expandedAsioIds: [...state.expandedAsioIds],
+      appFilter: state.appFilter || 'all',
+      apiFilter: state.apiFilter || 'all',
+      epFilter: state.epFilter || 'all',
+      stage3Filter: state.stage3Filter || 'all',
+      stage4Filter: state.stage4Filter || 'all',
+      stage5Filter: state.stage5Filter || 'all',
+      stage6Filter: state.stage6Filter || 'all',
+      legacyHideUnmapped: !!state.legacyHideUnmapped,
+      nodeOrder: state.nodeOrder || {}
+    };
+  }
+  function flushPersistSettings() {
+    if (_persistTimer !== null) {
+      clearTimeout(_persistTimer);
+      _persistTimer = null;
+    }
+    if (!_persistPending) return;
+    _persistPending = false;
+    postCmd('saveSettings', { data: buildSettingsPayload() });
+  }
+  function persistSettings(immediate = false) {
+    _persistPending = true;
+    if (immediate) {
+      flushPersistSettings();
+      return;
+    }
+    if (_persistTimer !== null) clearTimeout(_persistTimer);
+    _persistTimer = setTimeout(flushPersistSettings, 160);
+  }
+  window.addEventListener('beforeunload', flushPersistSettings);
+  window.addEventListener('pagehide', flushPersistSettings);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPersistSettings();
+  });
 
   function applyThemeMode(mode) {
     const m = (mode || 'dark').toLowerCase();
@@ -499,6 +565,7 @@
     if (typeof cfg.groupByApp === 'boolean') state.groupByApp = cfg.groupByApp;
     if (typeof cfg.groupDevices === 'boolean') state.groupDevices = cfg.groupDevices;
     if (typeof cfg.groupApps === 'boolean') state.groupApps = cfg.groupApps;
+    if (typeof cfg.autoAlign === 'boolean') state.autoAlign = cfg.autoAlign;
     if (typeof cfg.showOffline === 'boolean') state.showOffline = cfg.showOffline;
     if (typeof cfg.showLegacyMap === 'boolean') state.showLegacyMap = cfg.showLegacyMap;
     if (typeof cfg.showAsio === 'boolean') state.showAsio = cfg.showAsio;
@@ -516,8 +583,41 @@
     if (typeof cfg.smoothZoom === 'boolean') state.smoothZoom = cfg.smoothZoom;
     if (typeof cfg.showTooltips === 'boolean') state.showTooltips = cfg.showTooltips;
     if (typeof cfg.diagnosticLogging === 'boolean') state.diagnosticLogging = cfg.diagnosticLogging;
+    if (typeof cfg.activeTab === 'string' && ['map', 'endpoints', 'apos', 'legacy', 'drivers'].includes(cfg.activeTab)) {
+      state.activeTab = cfg.activeTab;
+      document.querySelectorAll('.tab').forEach(b => {
+        const isAct = b.dataset.tab === state.activeTab;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-selected', String(isAct));
+      });
+      document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === `view-${state.activeTab}`));
+    }
+    if (typeof cfg.inspectorWidth === 'number' && cfg.inspectorWidth >= 320 && cfg.inspectorWidth <= 640) {
+      state.inspectorWidth = Math.round(cfg.inspectorWidth);
+      inspector.style.width = `${state.inspectorWidth}px`;
+      document.documentElement.style.setProperty('--insp-w', `${state.inspectorWidth}px`);
+    }
+    if (typeof cfg.mapZoom === 'number' && Number.isFinite(cfg.mapZoom) && cfg.mapZoom >= 0.2 && cfg.mapZoom <= 2.5) {
+      state.savedCamera = {
+        zoom: cfg.mapZoom,
+        panX: typeof cfg.mapPanX === 'number' && Number.isFinite(cfg.mapPanX) ? cfg.mapPanX : 24,
+        panY: typeof cfg.mapPanY === 'number' && Number.isFinite(cfg.mapPanY) ? cfg.mapPanY : 16
+      };
+    } else {
+      state.savedCamera = null;
+    }
+    if (typeof cfg.appFilter === 'string') state.appFilter = cfg.appFilter;
+    if (typeof cfg.apiFilter === 'string') state.apiFilter = cfg.apiFilter;
+    if (typeof cfg.epFilter === 'string') state.epFilter = cfg.epFilter;
+    if (typeof cfg.stage3Filter === 'string') state.stage3Filter = cfg.stage3Filter;
+    if (typeof cfg.stage4Filter === 'string') state.stage4Filter = cfg.stage4Filter;
+    if (typeof cfg.stage5Filter === 'string') state.stage5Filter = cfg.stage5Filter;
+    if (typeof cfg.stage6Filter === 'string') state.stage6Filter = cfg.stage6Filter;
+    if (typeof cfg.legacyHideUnmapped === 'boolean') state.legacyHideUnmapped = cfg.legacyHideUnmapped;
+    if (Array.isArray(cfg.expandedAsioIds)) state.expandedAsioIds = new Set(cfg.expandedAsioIds.filter(Boolean));
     applyThemeMode(state.theme);
     applyBehaviorClasses();
+    if (autoAlignToggle) autoAlignToggle.checked = state.autoAlign !== false;
     if (typeof cfg.flowFilter === 'string' && cfg.flowFilter) state.flowFilter = cfg.flowFilter;
     if (Array.isArray(cfg.pinnedNodeIds)) state.pinnedNodeIds = new Set(cfg.pinnedNodeIds.filter(Boolean));
     if (Array.isArray(cfg.hiddenNodeIds)) state.hiddenNodeIds = new Set(cfg.hiddenNodeIds.filter(Boolean));
@@ -669,6 +769,8 @@
   });
   autoAlignToggle?.addEventListener('change', () => {
     state.autoAlign = autoAlignToggle.checked;
+    syncToolbarMenuMeta();
+    persistSettings();
     renderActiveView();
   });
 
@@ -700,6 +802,9 @@
     state.selectedRowKey = '';
     clearDirtyInspector();
     inspector.classList.add('collapsed');
+    signalPathBar?.classList.remove('insp-open');
+    state.inspHistory = [];
+    if (inspBackBtn) inspBackBtn.style.display = 'none';
     if (state.activeTab === 'map') renderRoutingMap();
     else { state.lastTabSig[state.activeTab] = ''; renderActiveView(); }
   });
@@ -711,6 +816,9 @@
     state.selectedRowKey = '';
     clearDirtyInspector();
     inspector.classList.add('collapsed');
+    signalPathBar?.classList.remove('insp-open');
+    state.inspHistory = [];
+    if (inspBackBtn) inspBackBtn.style.display = 'none';
     if (state.activeTab === 'map') renderRoutingMap();
   });
 
@@ -771,10 +879,176 @@
         showToast(`Undid last change on "${prevSnap.name}".`);
       }
     } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && state.activeTab === 'map' &&
-               !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+               !isEditableEl(document.activeElement)) {
       fitView(true);
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && state.activeTab === 'map' &&
+               !isEditableEl(document.activeElement) && (e.key === '+' || e.key === '=')) {
+      e.preventDefault();
+      zoomWithFollow(Math.min(2.5, state.zoom * 1.2), 210);
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && state.activeTab === 'map' &&
+               !isEditableEl(document.activeElement) && (e.key === '-' || e.key === '_')) {
+      e.preventDefault();
+      zoomWithFollow(Math.max(0.20, state.zoom / 1.2), 210);
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && state.activeTab === 'map' &&
+               !isEditableEl(document.activeElement) && e.key === '0') {
+      e.preventDefault();
+      zoomWithFollow(1.0, 240);
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !isEditableEl(document.activeElement) && e.key === '/') {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !isEditableEl(document.activeElement) &&
+               ['1', '2', '3', '4', '5'].includes(e.key)) {
+      const tabOrder = ['map', 'endpoints', 'apos', 'legacy', 'drivers'];
+      const targetTab = tabOrder[Number(e.key) - 1];
+      const btn = document.querySelector(`.tab[data-tab="${targetTab}"]`);
+      if (btn) { e.preventDefault(); btn.click(); }
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !isEditableEl(document.activeElement) && e.key === '?') {
+      e.preventDefault();
+      showToast('Keys: ←/→ Follow path · ↑/↓ Lane · +/-/0 Zoom · F Fit · M Mute · P Pin · H Hide · 1-5 Tabs · / Search · Esc Clear');
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && state.activeTab === 'map' && state.selectedNodeId &&
+               !isEditableEl(document.activeElement) && ['m', 'p', 'h', 'enter'].includes(e.key.toLowerCase())) {
+      const node = state._mapNodesById?.get(state.selectedNodeId);
+      const lk = e.key.toLowerCase();
+      if (node) {
+        if (lk === 'p') {
+          e.preventDefault();
+          if (state.pinnedNodeIds.has(node.id)) { state.pinnedNodeIds.delete(node.id); showToast(`Unpinned "${node.title}"`); }
+          else { state.pinnedNodeIds.add(node.id); state.hiddenNodeIds.delete(node.id); showToast(`Pinned "${node.title}"`); }
+          syncToolbarMenuMeta(); persistSettings(); renderRoutingMap();
+        } else if (lk === 'h') {
+          e.preventDefault();
+          state.hiddenNodeIds.add(node.id); state.pinnedNodeIds.delete(node.id);
+          state.selectedNodeId = null; inspector.classList.add('collapsed');
+          syncToolbarMenuMeta(); persistSettings(); renderRoutingMap();
+          showToast(`Hidden "${node.title}" — restore in Display ▾`);
+        } else if (lk === 'm') {
+          if (node.category === 'App') {
+            const sess = state.snapshot?.sessions?.find(x => x.key === node.refId);
+            if (sess) {
+              e.preventDefault();
+              sess.isMuted = !sess.isMuted;
+              renderRoutingMap();
+              postCmd('setSessionAudio', { endpointId: sess.endpointId, pid: sess.processId, sessionInstanceId: sess.sessionInstanceIdentifier, mute: sess.isMuted });
+              showToast(`${sess.isMuted ? 'Muted' : 'Unmuted'} ${node.title}`);
+            }
+          } else if (node.refType === 'Endpoint' || node.category?.startsWith('Endpoint')) {
+            const ep = state.snapshot?.endpoints?.find(x => x.id === node.refId);
+            if (ep?.volume) {
+              e.preventDefault();
+              ep.volume.isMuted = !ep.volume.isMuted;
+              renderRoutingMap();
+              postCmd('setEndpointVolume', { endpointId: ep.id, mute: ep.volume.isMuted });
+              showToast(`${ep.volume.isMuted ? 'Muted' : 'Unmuted'} ${node.title}`);
+            }
+          }
+        } else if (lk === 'enter') {
+          e.preventDefault();
+          inspectTarget(node.refType, node.refId, node.id);
+          zoomToNode(node.id, 240);
+        }
+      }
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && state.activeTab === 'map' && state.selectedNodeId &&
+               ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) &&
+               !isEditableEl(document.activeElement)) {
+      if (navigateConnectedNode(e.key, !!e.repeat)) e.preventDefault();
     }
   });
+
+  function isEditableEl(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+  }
+
+  let _arrowInspectTimer = null;
+  const _navBackFrom = new Map();
+  function navigateConnectedNode(key, isRepeat = false) {
+    const curId = state.selectedNodeId;
+    const curNode = curId ? state._mapNodesById?.get(curId) : null;
+    if (!curId || !curNode) return false;
+    const curPos = state.nodePositions.get(curId);
+    const curCy = curPos ? curPos.y + curPos.h / 2 : 0;
+    const curLayer = curNode.layer;
+    let nextId = null;
+
+    if (key === 'ArrowRight' || key === 'ArrowLeft') {
+      const wantHigher = key === 'ArrowRight';
+      const adj = state._mapAdj;
+      // Union BOTH fwd & rev edges so Capture paths (which flow right->left in audio order) navigate seamlessly left<->right!
+      const allNbrs = [...new Set([
+        ...(adj?.fwd?.get(curId) || []),
+        ...(adj?.rev?.get(curId) || [])
+      ])].filter(id => id !== curId && state._mapNodesById.has(id));
+
+      const dirCands = allNbrs.filter(id => {
+        const nb = state._mapNodesById.get(id);
+        return nb && (wantHigher ? nb.layer > curLayer : nb.layer < curLayer);
+      });
+      if (dirCands.length === 0) return false;
+
+      // Remember exact previous node so pressing opposite arrow on a shared hub walks right back to where you came from
+      const backId = _navBackFrom.get(curId);
+      if (backId && dirCands.includes(backId) && dirCands.length > 1) {
+        nextId = backId;
+      } else {
+        dirCands.sort((a, b) => {
+          const na = state._mapNodesById.get(a);
+          const nb = state._mapNodesById.get(b);
+          // Prefer closest adjacent stage first (no skipping L2 straight to L5 when L3 exists)
+          const daStage = Math.abs(na.layer - curLayer);
+          const dbStage = Math.abs(nb.layer - curLayer);
+          if (daStage !== dbStage) return daStage - dbStage;
+          if ((na.hasLiveAudio ? 1 : 0) !== (nb.hasLiveAudio ? 1 : 0))
+            return nb.hasLiveAudio ? 1 : -1;
+          if ((na.isActiveSignal ? 1 : 0) !== (nb.isActiveSignal ? 1 : 0))
+            return nb.isActiveSignal ? 1 : -1;
+          const pa = state.nodePositions.get(a);
+          const pb = state.nodePositions.get(b);
+          const da = pa ? Math.abs((pa.y + pa.h / 2) - curCy) : 999999;
+          const db = pb ? Math.abs((pb.y + pb.h / 2) - curCy) : 999999;
+          return da - db;
+        });
+        nextId = dirCands[0];
+      }
+      _navBackFrom.set(nextId, curId);
+      if (_navBackFrom.size > 120) _navBackFrom.clear();
+    } else {
+      const layerArr = (state._lastLayers || []).find(arr => arr.includes(curId));
+      if (!layerArr || layerArr.length < 2) return false;
+      const idx = layerArr.indexOf(curId);
+      const nextIdx = key === 'ArrowDown' ? (idx + 1) % layerArr.length : (idx - 1 + layerArr.length) % layerArr.length;
+      nextId = layerArr[nextIdx];
+    }
+
+    if (!nextId) return false;
+    const targetNode = state._mapNodesById.get(nextId);
+    if (!targetNode) return false;
+
+    // Fast path: swap .selected class, highlights & signal path bar instantly (<2ms, ZERO full DOM rebuild lag!)
+    nodesLayer.querySelectorAll('.node-card.selected').forEach(el => el.classList.remove('selected'));
+    const nextCard = nodesLayer.querySelector(`.node-card[data-id="${CSS.escape(nextId)}"]`);
+    if (nextCard) nextCard.classList.add('selected');
+
+    state.selectedNodeId = nextId;
+    state.selectedEdgeId = null;
+    state.selectedGroupItemId = null;
+    if (state._mapAdj) updateHighlightClasses(state._mapAdj);
+    renderSignalPathBar([...state._mapNodesById.values()], state._lastVisibleEdges || state.snapshot?.graph?.edges || []);
+    zoomToNode(nextId, isRepeat ? 170 : 260);
+
+    // Debounce heavier Inspector DOM rendering during rapid key holds so arrow traversal stays silky 60/120fps
+    clearTimeout(_arrowInspectTimer);
+    if (!inspector.classList.contains('collapsed') || !isRepeat) {
+      _arrowInspectTimer = setTimeout(() => {
+        if (state.selectedNodeId === nextId) {
+          inspectTarget(targetNode.refType, targetNode.refId, targetNode.id);
+        }
+      }, isRepeat ? 95 : 25);
+    }
+    return true;
+  }
 
   function pushPluginUndo(pn) {
     if (!pn) return;
@@ -827,28 +1101,56 @@
     if (!e.target.closest('.node-card, .wire-hit, .multi-select-bar, .empty-map-overlay')) fitView(true);
   });
 
-  // Zoom & Pan controls: smooth 60/120fps GPU motion while moving + instant native-DPI crispness on settle!
+  // Zoom & Pan controls: persistent GPU compositor layer for smooth 60/120fps pan/zoom without backing-texture thrashing
   let camAnimRaf = null;
   let camMovingTimer = null;
   let isCameraMoving = false;
+  let lastZoomPctText = '';
+  let deferredSnapshotRender = false;
+  function updateZoomReadout() {
+    const txt = `${Math.round(state.zoom * 100)}%`;
+    if (txt !== lastZoomPctText) {
+      lastZoomPctText = txt;
+      zoomReadout.textContent = txt;
+    }
+  }
   function settleCameraCrisp() {
     clearTimeout(camMovingTimer);
     camMovingTimer = null;
     isCameraMoving = false;
     mapViewport.classList.remove('camera-moving');
-    // Snap pan to whole pixels & drop 3D layer promotion so Chromium re-rasterizes text/SVG razor-sharp immediately!
     const rx = Math.round(state.panX);
     const ry = Math.round(state.panY);
+    const rz = Math.round(state.zoom * 100) / 100;
     state.panX = rx;
     state.panY = ry;
-    mapWorld.style.transform = `translate(${rx}px, ${ry}px) scale(${state.zoom})`;
-    zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
+    state.zoom = rz;
+    // Drop 3D promotion at rest & use crisp 2D transform so Chromium re-rasterizes text/SVG razor-sharp at the exact zoom DPI!
+    mapWorld.style.transform = `translate(${rx}px, ${ry}px) scale(${rz})`;
+    updateZoomReadout();
+    if (state.hasFittedOnce && state.autoFitOnFirstLoad === false) {
+      persistSettings();
+    }
+    if (deferredSnapshotRender) {
+      deferredSnapshotRender = false;
+      if (!state.isDraggingSlider) renderActiveView();
+      const editingField = state.dirtyInspector || (inspector.contains(document.activeElement) &&
+        ((document.activeElement?.tagName === 'SELECT') ||
+         (document.activeElement?.tagName === 'INPUT' && ['text', 'number'].includes(document.activeElement?.type))));
+      if (!state.isDraggingSlider && !editingField && !inspector.classList.contains('collapsed')) {
+        refreshInspectorFromState();
+      }
+    }
   }
   function markCameraMoving() {
+    if (!isCameraMoving && typeof hoverDelayTimer !== 'undefined' && hoverDelayTimer) {
+      clearTimeout(hoverDelayTimer);
+      hoverDelayTimer = null;
+    }
     isCameraMoving = true;
     mapViewport.classList.add('camera-moving');
     clearTimeout(camMovingTimer);
-    camMovingTimer = setTimeout(settleCameraCrisp, 65);
+    camMovingTimer = setTimeout(settleCameraCrisp, 140);
   }
   function cancelCameraAnim() {
     if (camAnimRaf !== null) {
@@ -867,18 +1169,20 @@
     } else {
       const rx = Math.round(state.panX);
       const ry = Math.round(state.panY);
-      mapWorld.style.transform = `translate(${rx}px, ${ry}px) scale(${state.zoom})`;
+      const rz = Math.round(state.zoom * 100) / 100;
+      mapWorld.style.transform = `translate(${rx}px, ${ry}px) scale(${rz})`;
     }
-    zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
+    updateZoomReadout();
   }
   function animateCameraTo(targetZoom, targetPanX, targetPanY, durationMs = 420) {
     cancelCameraAnim();
     const startZoom = state.zoom;
     const startPanX = state.panX;
     const startPanY = state.panY;
-    if (Math.abs(targetZoom - startZoom) < 0.002 &&
-        Math.abs(targetPanX - startPanX) < 1 &&
-        Math.abs(targetPanY - startPanY) < 1) {
+    if (state.smoothZoom === false || durationMs <= 0 ||
+        (Math.abs(targetZoom - startZoom) < 0.002 &&
+         Math.abs(targetPanX - startPanX) < 1 &&
+         Math.abs(targetPanY - startPanY) < 1)) {
       state.zoom = targetZoom;
       state.panX = targetPanX;
       state.panY = targetPanY;
@@ -886,10 +1190,10 @@
       return;
     }
     const t0 = performance.now();
-    const easeOutQuint = (t) => 1 - Math.pow(1 - t, 5);
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
     const step = (now) => {
       const p = Math.min(1, (now - t0) / durationMs);
-      const k = easeOutQuint(p);
+      const k = easeOutCubic(p);
       state.zoom = startZoom + (targetZoom - startZoom) * k;
       state.panX = startPanX + (targetPanX - startPanX) * k;
       state.panY = startPanY + (targetPanY - startPanY) * k;
@@ -905,42 +1209,50 @@
     camAnimRaf = requestAnimationFrame(step);
   }
 
-  function zoomToNode(nodeId) {
+  function zoomToNode(nodeId, durationMs = 260) {
     const pos = state.nodePositions.get(nodeId);
     if (!pos) return;
     const vw = mapViewport.clientWidth || 1000;
     const vh = mapViewport.clientHeight || 700;
-    // Account for the 400px Inspector drawer width if it just opened and hasn't finished its width transition
-    const effectiveW = (!inspector.classList.contains('collapsed') && inspector.getBoundingClientRect().width < 380)
-      ? Math.max(320, vw - 400)
-      : vw;
-    const targetZoom = Math.max(0.88, Math.min(1.0, state.zoom > 0.9 ? state.zoom : 0.88));
+    const inspOpen = !inspector.classList.contains('collapsed');
+    const inspW = inspOpen ? Math.max(320, inspector.getBoundingClientRect().width || state.inspectorWidth || 410) : 0;
+    const effectiveW = Math.max(320, vw - inspW);
+    const targetZoom = state.zoom >= 0.95 ? Math.min(1.5, state.zoom) : 1.0;
     const cx = pos.x + pos.w / 2;
     const cy = pos.y + pos.h / 2 + 12;
     const targetPanX = effectiveW / 2 - cx * targetZoom;
     const targetPanY = vh / 2 - cy * targetZoom;
-    animateCameraTo(targetZoom, targetPanX, targetPanY, 440);
+    animateCameraTo(targetZoom, targetPanX, targetPanY, durationMs);
+  }
+
+  function zoomWithFollow(newZoom, durationMs = 220) {
+    const clamped = Math.max(0.20, Math.min(2.5, newZoom));
+    if (state.selectedNodeId && state.nodePositions.has(state.selectedNodeId)) {
+      const pos = state.nodePositions.get(state.selectedNodeId);
+      const vw = mapViewport.clientWidth || 1000;
+      const vh = mapViewport.clientHeight || 700;
+      const inspOpen = !inspector.classList.contains('collapsed');
+      const inspW = inspOpen ? Math.max(320, inspector.getBoundingClientRect().width || state.inspectorWidth || 410) : 0;
+      const effectiveW = Math.max(320, vw - inspW);
+      const cx = pos.x + pos.w / 2;
+      const cy = pos.y + pos.h / 2 + 12;
+      animateCameraTo(clamped, effectiveW / 2 - cx * clamped, vh / 2 - cy * clamped, durationMs);
+      return;
+    }
+    const vw = mapViewport.clientWidth || 1000;
+    const vh = mapViewport.clientHeight || 700;
+    const ratio = clamped / state.zoom;
+    animateCameraTo(clamped, vw / 2 - (vw / 2 - state.panX) * ratio, vh / 2 - (vh / 2 - state.panY) * ratio, durationMs);
   }
 
   document.getElementById('zoomInBtn').addEventListener('click', () => {
-    const vw = mapViewport.clientWidth || 1000;
-    const vh = mapViewport.clientHeight || 700;
-    const newZoom = Math.min(2.5, state.zoom * 1.2);
-    const ratio = newZoom / state.zoom;
-    animateCameraTo(newZoom, vw / 2 - (vw / 2 - state.panX) * ratio, vh / 2 - (vh / 2 - state.panY) * ratio, 200);
+    zoomWithFollow(state.zoom * 1.2, 220);
   });
   document.getElementById('zoomOutBtn').addEventListener('click', () => {
-    const vw = mapViewport.clientWidth || 1000;
-    const vh = mapViewport.clientHeight || 700;
-    const newZoom = Math.max(0.20, state.zoom / 1.2);
-    const ratio = newZoom / state.zoom;
-    animateCameraTo(newZoom, vw / 2 - (vw / 2 - state.panX) * ratio, vh / 2 - (vh / 2 - state.panY) * ratio, 200);
+    zoomWithFollow(state.zoom / 1.2, 220);
   });
   zoomReadout?.addEventListener('click', () => {
-    const vw = mapViewport.clientWidth || 1000;
-    const vh = mapViewport.clientHeight || 700;
-    const ratio = 1.0 / state.zoom;
-    animateCameraTo(1.0, vw / 2 - (vw / 2 - state.panX) * ratio, vh / 2 - (vh / 2 - state.panY) * ratio, 240);
+    zoomWithFollow(1.0, 240);
   });
   document.getElementById('fitBtn').addEventListener('click', () => fitView(true));
 
@@ -949,7 +1261,7 @@
   let wheelRaf = null;
   function stepWheelAnim() {
     if (!wheelTarget) { wheelRaf = null; return; }
-    const k = 0.28;
+    const k = state.smoothZoom === false ? 1.0 : 0.24;
     const dz = wheelTarget.zoom - state.zoom;
     const dx = wheelTarget.panX - state.panX;
     const dy = wheelTarget.panY - state.panY;
@@ -1086,6 +1398,17 @@
   let panMoved = false;
   let panStartX = 0;
   let panStartY = 0;
+  let panPendingX = 0;
+  let panPendingY = 0;
+  let panRaf = null;
+  function flushPanFrame() {
+    panRaf = null;
+    if (!isPanning) return;
+    state.panX = panPendingX;
+    state.panY = panPendingY;
+    markCameraMoving();
+    applyTransform();
+  }
   mapViewport.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     if (e.target.closest('.node-card, .wire-hit, .multi-select-bar, .empty-map-overlay, .signal-path-bar, .wire-hint-bar')) return;
@@ -1094,19 +1417,28 @@
     panMoved = false;
     panStartX = e.clientX - state.panX;
     panStartY = e.clientY - state.panY;
+    panPendingX = state.panX;
+    panPendingY = state.panY;
     mapViewport.classList.add('panning');
   });
   window.addEventListener('mousemove', (e) => {
     if (!isPanning) return;
-    if (Math.abs(e.clientX - panStartX - state.panX) > 3 || Math.abs(e.clientY - panStartY - state.panY) > 3)
+    const nx = e.clientX - panStartX;
+    const ny = e.clientY - panStartY;
+    if (Math.abs(nx - state.panX) > 3 || Math.abs(ny - state.panY) > 3)
       panMoved = true;
-    state.panX = e.clientX - panStartX;
-    state.panY = e.clientY - panStartY;
-    markCameraMoving();
-    applyTransform();
+    panPendingX = nx;
+    panPendingY = ny;
+    if (panRaf === null) panRaf = requestAnimationFrame(flushPanFrame);
   });
   window.addEventListener('mouseup', () => {
     if (isPanning) {
+      if (panRaf !== null) {
+        cancelAnimationFrame(panRaf);
+        panRaf = null;
+        state.panX = panPendingX;
+        state.panY = panPendingY;
+      }
       isPanning = false;
       mapViewport.classList.remove('panning');
       settleCameraCrisp();
@@ -1187,12 +1519,16 @@
       } else if (msg.type === 'snapshot') {
         state.snapshot = msg.data;
         renderTopMeta();
-        if (!state.isDraggingSlider) renderActiveView();
-        const editingField = state.dirtyInspector || (inspector.contains(document.activeElement) &&
-          ((document.activeElement?.tagName === 'SELECT') ||
-           (document.activeElement?.tagName === 'INPUT' && ['text', 'number'].includes(document.activeElement?.type))));
-        if (!state.isDraggingSlider && !editingField && !inspector.classList.contains('collapsed')) {
-          refreshInspectorFromState();
+        if (isPanning || isCameraMoving || wheelRaf !== null) {
+          deferredSnapshotRender = true;
+        } else {
+          if (!state.isDraggingSlider) renderActiveView();
+          const editingField = state.dirtyInspector || (inspector.contains(document.activeElement) &&
+            ((document.activeElement?.tagName === 'SELECT') ||
+             (document.activeElement?.tagName === 'INPUT' && ['text', 'number'].includes(document.activeElement?.type))));
+          if (!state.isDraggingSlider && !editingField && !inspector.classList.contains('collapsed')) {
+            refreshInspectorFromState();
+          }
         }
       } else if (msg.type === 'actionResult') {
         showToast(msg.message, !msg.ok);
@@ -1320,6 +1656,11 @@
     if (peak >= (prev?.peak || 0) || !prev || (now - prev.ts) > 1500) {
       if (peak > getLiveThreshold()) {
         state.peakHolds.set(id, { peak, ts: now });
+        if (state.peakHolds.size > 300) {
+          for (const [k, v] of state.peakHolds) {
+            if (now - v.ts > 15000) state.peakHolds.delete(k);
+          }
+        }
         return peak;
       }
       if (prev && (now - prev.ts) > 1500) state.peakHolds.delete(id);
@@ -2534,28 +2875,30 @@
     // Cross-stage side-by-side & average-center vertical alignment engine:
     // 1-to-1 chains align horizontally straight across; shared hubs settle at the exact weighted average Y center of their connections!
     if (state.autoAlign) {
-      const GAP = 16;
-      const edgeWeight = new Map();
+      const GAP = 14;
+      // Fix #4: compact intra-lane spacing inside L1 when ungrouped (prevents L1 sprawl pulling L2/L3 apart)
+      const laneGap = (l) => (l === 1 && layers[1].length > Math.max(12, layers[2].length * 2)) ? 8 : GAP;
       const adjAll = Array.from({ length: 7 }, () => new Map());
       for (const e of edges) {
-        const key = `${e.fromId}|${e.toId}`;
-        const w = e.hasLiveAudio ? 2.5 : (e.isActiveSignal ? 1.5 : ((e.kind === 'LoadedApiRef' || e.kind === 'AsioToDriver') ? 0.25 : 1.0));
-        edgeWeight.set(key, Math.max(edgeWeight.get(key) || 0, w));
         const aPos = state.nodePositions.get(e.fromId);
         const bPos = state.nodePositions.get(e.toId);
         if (!aPos || !bPos) continue;
         const la = Math.round((aPos.x - startX) / colWidth);
         const lb = Math.round((bPos.x - startX) / colWidth);
-        if (Math.abs(la - lb) !== 1) continue; // direct adjacent-stage neighbors only
+        if (la === lb || la < 0 || la > 6 || lb < 0 || lb > 6) continue;
+        const dist = Math.abs(la - lb);
+        const baseW = e.hasLiveAudio ? 3.2 : (e.isActiveSignal ? 1.8 : ((e.kind === 'LoadedApiRef' || e.kind === 'AsioToDriver') ? 0.3 : 1.1));
+        const w = dist === 1 ? baseW : baseW * (0.45 / dist);
         if (!adjAll[la].has(e.fromId)) adjAll[la].set(e.fromId, []);
         if (!adjAll[lb].has(e.toId)) adjAll[lb].set(e.toId, []);
-        adjAll[la].get(e.fromId).push({ id: e.toId, w });
-        adjAll[lb].get(e.toId).push({ id: e.fromId, w });
+        adjAll[la].get(e.fromId).push({ id: e.toId, w, dist });
+        adjAll[lb].get(e.toId).push({ id: e.fromId, w, dist });
       }
       const layerHasCustom = layers.map(arr => arr.some(n => typeof state.nodeOrder[n.id] === 'number'));
       const relaxLane = (l) => {
         const arr = layers[l];
         if (!arr || arr.length === 0) return;
+        const gap = laneGap(l);
         const items = arr.map((n, origIdx) => {
           const p = state.nodePositions.get(n.id);
           const nbrs = adjAll[l].get(n.id) || [];
@@ -2566,44 +2909,100 @@
             sumW += nb.w;
             sumY += nb.w * (np.y + np.h / 2);
           }
-          const targetTop = sumW > 0 ? Math.max(startY, (sumY / sumW) - p.h / 2) : p.y;
-          return { n, p, origIdx, hasNbr: sumW > 0, targetTop };
+          const targetTop = sumW > 0 ? Math.max(startY, (sumY / sumW) - p.h / 2) : Number.POSITIVE_INFINITY;
+          return { n, p, origIdx, hasNbr: sumW > 0, targetTop, y: p.y };
         });
-        // Preserve custom manual ordering if the user dragged/ordered this lane; otherwise order by target center Y
+        // Fix #2: unconnected nodes always park cleanly below connected chains (never block alignment)
+        let conn = items;
+        let unconn = [];
         if (!layerHasCustom[l]) {
-          items.sort((a, b) => {
-            if (a.hasNbr !== b.hasNbr) return a.hasNbr ? -1 : 1;
+          conn = items.filter(it => it.hasNbr);
+          unconn = items.filter(it => !it.hasNbr);
+          conn.sort((a, b) => {
             if (Math.abs(a.targetTop - b.targetTop) > 1) return a.targetTop - b.targetTop;
             return a.origIdx - b.origIdx;
           });
         }
         // Forward collision push-down pass
         let curY = startY;
-        for (const it of items) {
-          it.y = Math.max(it.targetTop, curY);
-          curY = it.y + it.p.h + GAP;
+        for (const it of conn) {
+          it.y = Number.isFinite(it.targetTop) ? Math.max(it.targetTop, curY) : curY;
+          curY = it.y + it.p.h + gap;
         }
-        // Backward cluster-centering pass: pull pushed groups upward toward their mean target center without overlap
-        for (let i = items.length - 1; i >= 0; i--) {
-          if (!items[i].hasNbr) continue;
-          const minY = i === 0 ? startY : (items[i - 1].y + items[i - 1].p.h + GAP);
-          if (items[i].y > items[i].targetTop && items[i].y > minY) {
-            const pull = Math.min(items[i].y - items[i].targetTop, items[i].y - minY);
-            items[i].y -= pull;
+        // Fix #1: Two-way cluster centering (tw=2) shifts contiguous blocks BOTH UP and DOWN toward weighted center
+        for (let tw = 0; tw < 2; tw++) {
+          for (let i = conn.length - 1; i >= 0; i--) {
+            if (!conn[i].hasNbr) continue;
+            const minY = i === 0 ? startY : (conn[i - 1].y + conn[i - 1].p.h + gap);
+            if (conn[i].y > conn[i].targetTop && conn[i].y > minY) {
+              const pull = Math.min(conn[i].y - conn[i].targetTop, conn[i].y - minY);
+              conn[i].y -= pull;
+            }
+          }
+          let i = 0;
+          while (i < conn.length) {
+            if (!conn[i].hasNbr) { i++; continue; }
+            let j = i;
+            while (j + 1 < conn.length && conn[j + 1].hasNbr &&
+                   (conn[j + 1].y - (conn[j].y + conn[j].p.h) <= gap + 1)) {
+              j++;
+            }
+            let errSum = 0;
+            for (let k = i; k <= j; k++) errSum += (conn[k].targetTop - conn[k].y);
+            const avgShift = errSum / (j - i + 1);
+            if (avgShift < -0.5) {
+              const prevBottom = i === 0 ? startY : (conn[i - 1].y + conn[i - 1].p.h + gap);
+              const shift = Math.max(avgShift, prevBottom - conn[i].y);
+              if (shift < 0) {
+                for (let k = i; k <= j; k++) conn[k].y += shift;
+              }
+            } else if (avgShift > 0.5) {
+              const maxShift = j + 1 < conn.length
+                ? (conn[j + 1].y - gap - (conn[j].y + conn[j].p.h))
+                : avgShift;
+              const shift = Math.min(avgShift, Math.max(0, maxShift));
+              if (shift > 0) {
+                for (let k = i; k <= j; k++) conn[k].y += shift;
+              }
+            }
+            i = j + 1;
           }
         }
-        for (const it of items) {
-          it.p.y = Math.round(it.y);
+        // Park unconnected nodes neatly at bottom with a subtle divider gap
+        if (unconn.length > 0) {
+          let botY = conn.length > 0 ? (conn[conn.length - 1].y + conn[conn.length - 1].p.h + gap + 20) : startY;
+          for (const it of unconn) {
+            it.y = botY;
+            botY += it.p.h + gap;
+          }
         }
-        if (!layerHasCustom[l]) {
-          layers[l] = items.map(it => it.n);
-        }
+        const merged = unconn.length > 0 ? conn.concat(unconn) : conn;
+        for (const it of merged) it.p.y = Math.round(it.y);
+        if (!layerHasCustom[l]) layers[l] = merged.map(it => it.n);
       };
-      for (let pass = 0; pass < 8; pass++) {
+      const sweeps = nodes.length > 350 ? 8 : 16;
+      for (let pass = 0; pass < sweeps; pass++) {
         for (let l = 0; l < 7; l++) relaxLane(l);
         for (let l = 6; l >= 0; l--) relaxLane(l);
       }
-      // Update canvas height and _lastLayers snapshot after relaxation
+      // Fix #3: Global vertical top compaction so connected graphs never leave dead space at the top
+      let minConnY = Number.POSITIVE_INFINITY;
+      for (let l = 0; l < 7; l++) {
+        for (const n of layers[l]) {
+          if (!(adjAll[l].get(n.id)?.length)) continue;
+          const p = state.nodePositions.get(n.id);
+          if (p && p.y < minConnY) minConnY = p.y;
+        }
+      }
+      if (Number.isFinite(minConnY) && minConnY > startY + 2) {
+        const shiftUp = Math.round(minConnY - startY);
+        for (let l = 0; l < 7; l++) {
+          for (const n of layers[l]) {
+            const p = state.nodePositions.get(n.id);
+            if (p) p.y = Math.max(startY, p.y - shiftUp);
+          }
+        }
+      }
       maxH = 600;
       for (let l = 0; l < 7; l++) {
         for (const n of layers[l]) {
@@ -3520,9 +3919,18 @@
         if (n.metrics?.DriverMissing === 'true') pills.push(`<span class="ks-mini-chip off">Missing .sys</span>`);
         return pills.length ? `<div class="ks-meta-strip">${pills.join('')}</div>` : '';
       })();
+      const hwMetaStripHtml = (() => {
+        if (n.category !== 'Hardware') return '';
+        const pills = [];
+        if (n.metrics?.['BT Battery']) pills.push(`<span class="ks-mini-chip ${n.metrics?.['BT Connected'] === 'Yes' ? 'ok' : ''}">${n.metrics?.['BT Connected'] === 'Yes' ? 'Connected · ' : ''}${esc(n.metrics['BT Battery'])}</span>`);
+        const jc = Number(n.metrics?.JackCount || 0);
+        const jp = Number(n.metrics?.JackPlugged || 0);
+        if (jc > 0) pills.push(`<span class="ks-mini-chip ${jp > 0 ? 'ok' : 'off'}">${jp}/${jc} jack${jc === 1 ? '' : 's'} plugged</span>`);
+        return pills.length ? `<div class="ks-meta-strip">${pills.join('')}</div>` : '';
+      })();
       return `<div class="node-card ${flowCls} ${offCls} ${sigCls} ${expCls} ${multiCls} ${healthCls} ${plugCls} ${asioChHtml ? 'asio-ch-card' : ''} ${isPinned ? 'pinned-node' : ''} ${wireCls}"
                    data-id="${esc(n.id)}"
-                   style="left:${pos.x}px;top:${pos.y}px;${(asioChHtml || pluginPinsHtml || diagStripHtml || ksMetaStripHtml || drvMetaStripHtml) ? 'height:auto;min-height:' + pos.h + 'px' : 'height:' + pos.h + 'px'}">
+                   style="left:${pos.x}px;top:${pos.y}px;${(asioChHtml || pluginPinsHtml || diagStripHtml || ksMetaStripHtml || drvMetaStripHtml || hwMetaStripHtml) ? 'height:auto;min-height:' + pos.h + 'px' : 'height:' + pos.h + 'px'}">
         ${finalWirePortsHtml}
         <div class="node-top">
           ${healthDot}
@@ -3539,6 +3947,7 @@
         ${meterRowHtml}
         ${ksMetaStripHtml}
         ${drvMetaStripHtml}
+        ${hwMetaStripHtml}
         ${diagStripHtml}
         ${pluginPinsHtml}
         ${isExpanded ? buildExpandedDetailsHtml(n) : ''}
@@ -3778,7 +4187,7 @@
       const chIdx = chMatch ? (parseInt(chMatch[1], 10) % CH_COLORS.length) : -1;
       const dynStroke = (chIdx >= 0 && !eHealthCls) ? CH_COLORS[chIdx] : '';
       const markerId = (chIdx >= 0 && !eHealthCls) ? `arr-ch-${chIdx}` : `arr-${cls}`;
-      const styleAttr = dynStroke ? ` style="stroke:${dynStroke};${e.hasLiveAudio ? 'filter:drop-shadow(0 0 4px ' + dynStroke + '88);' : ''}"` : '';
+      const styleAttr = dynStroke ? ` style="stroke:${dynStroke};"` : '';
       const dotStyle = dynStroke ? ` style="fill:${dynStroke}"` : '';
 
       wiresHtml.push(`<path class="wire ${cls} ${sig} ${kindCls} ${eHealthCls}" data-edge-id="${esc(e.id)}" data-from="${esc(e.fromId)}" data-to="${esc(e.toId)}" marker-end="url(#${markerId})" d="${d}"${styleAttr}></path>`);
@@ -3830,6 +4239,7 @@
     state._mapNodesById = new Map(nodes.map(x => [x.id, x]));
     state._mapEdgesById = new Map(edges.map(x => [x.id, x]));
     state._mapAdj = adj;
+    state._lastVisibleEdges = edges;
     if (state.hoverNodeId && !state._mapNodesById.has(state.hoverNodeId))
       state.hoverNodeId = null;
     if (state.selectedEdgeId && !state._mapEdgesById.has(state.selectedEdgeId))
@@ -3840,7 +4250,14 @@
     if (camAnimRaf === null) applyTransform();
     if (!state.hasFittedOnce && nodes.length > 0 && mapViewport.clientWidth > 0 && mapViewport.clientHeight > 0) {
       state.hasFittedOnce = true;
-      fitView(false);
+      if (state.autoFitOnFirstLoad === false && state.savedCamera) {
+        state.zoom = state.savedCamera.zoom;
+        state.panX = state.savedCamera.panX;
+        state.panY = state.savedCamera.panY;
+        applyTransform();
+      } else {
+        fitView(false);
+      }
     }
   }
 
@@ -3883,25 +4300,53 @@
 
       const chain = [...up, focusId, ...down];
       if (chain.length < 2) { signalPathBar.style.display = 'none'; return; }
+      const layerTag = (n) => {
+        if (n.layer === 0) return 'APP';
+        if (n.layer === 1) return n.category === 'ASIO' ? 'ASIO' : (n.category === 'WASAPI' ? 'WAS' : 'API');
+        if (n.layer === 2) return 'EP';
+        if (n.layer === 3) return n.category === 'RouterBus' ? 'DSP' : (n.category === 'Plugin' ? 'VST' : 'APO');
+        if (n.layer === 4) return 'KS';
+        if (n.layer === 5) return 'DRV';
+        return n.badge?.includes('BT') ? 'BT' : 'HW';
+      };
       const shortTitle = (n) => {
         let t = (n.title || n.id).replace(/^\((.+)\)$/, '$1').trim();
-        if (t.length > 20) t = t.slice(0, 18) + '…';
-        const role = n.layer === 4 ? ' [KS]' : (n.layer === 5 ? ' [DRV]' : (n.layer === 6 ? (n.badge?.includes('BT') ? ' [BT]' : ' [HW]') : ''));
-        return t + role;
+        if (t.length > 22) t = t.slice(0, 20) + '…';
+        return t;
       };
-      signalPathBar.innerHTML = `<span class="sp-label">Signal Path</span>` + chain.map((id, i) => {
-        const n = byId.get(id);
-        const hCls = n.healthLevel === 'error' ? 'error' : (n.healthLevel === 'warn' ? 'warn' : '');
-        const dotCls = n.healthLevel === 'error' ? 'error' : (n.healthLevel === 'warn' ? 'warn' : (n.hasLiveAudio ? 'live' : ''));
-        const curCls = id === focusId ? 'current' : '';
-        const arrow = i < chain.length - 1 ? `<span class="sp-arrow">→</span>` : '';
-        return `<button type="button" class="sp-hop ${curCls} ${hCls}" data-sp-jump="${esc(id)}" title="${esc(n.layerName + ': ' + n.title + (n.healthIssues?.length ? '\n' + n.healthIssues.join('\n') : ''))}"><span class="sp-dot ${dotCls}"></span>${esc(shortTitle(n))}</button>${arrow}`;
-      }).join('');
+      const focusNode = byId.get(focusId);
+      const isCap = focusNode?.flow === 'Capture';
+      const issueCnt = chain.reduce((sum, id) => sum + ((byId.get(id)?.healthIssues?.length) || 0), 0);
+      const inspOpen = !inspector.classList.contains('collapsed');
+      signalPathBar.classList.toggle('insp-open', inspOpen);
+      signalPathBar.innerHTML =
+        `<span class="sp-label">Path</span>` +
+        `<span class="sp-dir ${isCap ? 'in' : 'out'}">${isCap ? 'IN' : 'OUT'}</span>` +
+        chain.map((id, i) => {
+          const n = byId.get(id);
+          const hCls = n.healthLevel === 'error' ? 'error' : (n.healthLevel === 'warn' ? 'warn' : '');
+          const dotCls = n.healthLevel === 'error' ? 'error' : (n.healthLevel === 'warn' ? 'warn' : (n.hasLiveAudio ? 'live' : ''));
+          const curCls = id === focusId ? 'current' : '';
+          const degOut = curEdges.filter(e => e.fromId === id).length;
+          const brTxt = degOut > 1 ? `<span class="sp-branch" title="${degOut} outgoing branches">+${degOut - 1}</span>` : '';
+          const arrow = i < chain.length - 1 ? `<span class="sp-arrow">→</span>` : '';
+          return `<button type="button" class="sp-hop ${curCls} ${hCls}" data-sp-jump="${esc(id)}" title="${esc(n.layerName + ': ' + n.title + (n.subtitle ? '\n' + n.subtitle : '') + (n.healthIssues?.length ? '\n' + n.healthIssues.join('\n') : ''))}"><span class="sp-dot ${dotCls}"></span><span class="sp-tag">${layerTag(n)}</span>${esc(shortTitle(n))}${brTxt}</button>${arrow}`;
+        }).join('') +
+        (issueCnt > 0 ? `<span class="sp-issue-pill" title="${issueCnt} diagnostic issue(s) along this signal path">⚠ ${issueCnt}</span>` : '') +
+        `<button type="button" class="sp-dismiss" data-sp-close="1" title="Clear signal path bar">&times;</button>`;
       signalPathBar.style.display = 'flex';
     }
     signalPathBar?.addEventListener('mousedown', (ev) => ev.stopPropagation());
     signalPathBar?.addEventListener('click', (ev) => {
       ev.stopPropagation();
+      if (ev.target.closest('[data-sp-close]')) {
+        state.selectedNodeId = null;
+        state.selectedEdgeId = null;
+        state.selectedInspect = null;
+        inspector.classList.add('collapsed');
+        renderRoutingMap();
+        return;
+      }
       const btn = ev.target.closest('[data-sp-jump]');
       if (!btn) return;
       const targetId = btn.dataset.spJump;
@@ -3909,10 +4354,8 @@
       if (!n) return;
       state.selectedNodeId = targetId;
       state.selectedEdgeId = null;
-      state.selectedInspect = { refType: n.refType, refId: n.refId };
-      inspector.classList.remove('collapsed');
+      inspectReference(n.refType, n.refId, n);
       clearDirtyInspector();
-      refreshInspectorFromState();
       renderRoutingMap();
       zoomToNode(targetId);
     });
@@ -3986,19 +4429,41 @@
     };
   }
 
-  // Right-click context menu on map nodes (Pin / Move Up/Down/Top/Bottom / Hide / Inspect / Trace / Plugin)
+  // Right-click context menus (Nodes, Wires & Empty Map Canvas)
   function hideCtxMenu() {
     if (nodeContextMenu) nodeContextMenu.style.display = 'none';
+  }
+  function openCtxMenu(ev, html, onClick) {
+    if (!nodeContextMenu) return;
+    closeAllMenus();
+    nodeContextMenu.innerHTML = html;
+    nodeContextMenu.style.display = 'flex';
+    const mw = nodeContextMenu.offsetWidth || 236;
+    const mh = nodeContextMenu.offsetHeight || 280;
+    const left = Math.min(window.innerWidth - mw - 8, Math.max(8, ev.clientX));
+    const top = Math.min(window.innerHeight - mh - 8, Math.max(8, ev.clientY));
+    nodeContextMenu.style.left = `${left}px`;
+    nodeContextMenu.style.top = `${top}px`;
+    nodeContextMenu.onclick = onClick;
   }
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#nodeContextMenu')) hideCtxMenu();
   });
+  window.addEventListener('blur', hideCtxMenu);
+  mapViewport?.addEventListener('wheel', hideCtxMenu, { passive: true });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       hideCtxMenu();
       if (wireDragState) clearWireDragPreview();
     }
   });
+
+  function copyTextToast(text, label) {
+    if (!text) return;
+    navigator.clipboard?.writeText(String(text))
+      .then(() => showToast(`Copied ${label}`))
+      .catch(() => showToast(`Clipboard unavailable`, true));
+  }
 
   function moveNodeInLane(nodeId, action) {
     const layers = state._lastLayers || [];
@@ -4050,45 +4515,54 @@
     const isApp = node.category === 'App';
     const appSess = isApp ? state.snapshot?.sessions?.find(x => x.key === node.refId) : null;
     const isSoloApp = appSess && state.soloSessionBackup?.soloKey === appSess.key;
+    const epObj = (node.refType === 'Endpoint' || node.category?.startsWith('Endpoint'))
+      ? state.snapshot?.endpoints?.find(x => x.id === node.refId)
+      : null;
     const pn = isPlugin ? (state.snapshot?.plugins?.nodes || []).find(x => `plugin:${x.id}` === cardId) : null;
     const rt = pn ? ((state.snapshot?.plugins?.runtimeStates || {})[pn.id] || {}) : null;
+    const flowCls = node.flow === 'Capture' ? 'capture' : (node.flow === 'Bidirectional' ? 'virtual' : '');
 
-    nodeContextMenu.innerHTML = `
-      <div class="ctx-head">
+    const html = `
+      <div class="ctx-head ${flowCls}">
         <div class="ctx-title">${esc(node.title)}</div>
-        <div class="ctx-sub">${esc(node.layerName)} · #${idx + 1}/${layerArr.length || 1}</div>
+        <div class="ctx-sub">${esc(node.layerName)} · #${idx + 1}/${layerArr.length || 1}${isPinned ? ' · 📌 Pinned' : ''}</div>
       </div>
       ${appSess ? `
+        <div class="ctx-section-lbl">Application</div>
         <button class="ctx-item" data-ctx="appMute"><span>${appSess.isMuted ? '🔊 Unmute App' : '🔇 Mute App'}</span><span class="ctx-hint">${Math.round(appSess.volumeScalar * 100)}%</span></button>
-        ${appSess.processId > 0 ? `<button class="ctx-item" data-ctx="appSolo"><span>${isSoloApp ? 'Restore All (Solo OFF)' : '🎯 Solo App'}</span><span class="ctx-hint">${appSess.dataFlow}</span></button>` : ''}
+        ${appSess.processId > 0 ? `<button class="ctx-item" data-ctx="appSolo"><span>${isSoloApp ? 'Restore All (Solo OFF)' : '🎯 Solo App'}</span><span class="ctx-hint">${esc(appSess.dataFlow)}</span></button>` : ''}
         ${appSess.exePath ? `<button class="ctx-item" data-ctx="appFolder"><span>Open File Location</span><span class="ctx-hint">Explorer</span></button>` : ''}
         ${appSess.processId > 0 ? `<button class="ctx-item" data-ctx="appCopyPid"><span>Copy PID (${appSess.processId})</span><span class="ctx-hint">Copy</span></button>` : ''}
         ${appSess.exePath ? `<button class="ctx-item" data-ctx="appCopyPath"><span>Copy Exe Path</span><span class="ctx-hint">Copy</span></button>` : ''}
         <div class="ctx-sep"></div>` : ''}
-      <button class="ctx-item" data-ctx="pin"><span>${isPinned ? 'Unpin Node' : '📌 Pin Node (Always Show)'}</span><span class="ctx-hint">${isPinned ? 'Pinned' : 'Keep'}</span></button>
-      <div class="ctx-sep"></div>
-      <button class="ctx-item" data-ctx="top" ${isFirst ? 'disabled' : ''}><span>⤒ Move to Top</span><span class="ctx-hint">Lane</span></button>
-      <button class="ctx-item" data-ctx="up" ${isFirst ? 'disabled' : ''}><span>↑ Move Up</span><span class="ctx-hint">Drag bar</span></button>
-      <button class="ctx-item" data-ctx="down" ${isLast ? 'disabled' : ''}><span>↓ Move Down</span><span class="ctx-hint">Drag bar</span></button>
-      <button class="ctx-item" data-ctx="bottom" ${isLast ? 'disabled' : ''}><span>⤓ Move to Bottom</span><span class="ctx-hint">Lane</span></button>
-      <div class="ctx-sep"></div>
+      ${epObj ? `
+        <div class="ctx-section-lbl">Endpoint</div>
+        ${epObj.volume && epObj.state === 'Active' ? `<button class="ctx-item" data-ctx="epMute"><span>${epObj.volume.isMuted ? '🔊 Unmute Endpoint' : '🔇 Mute Endpoint'}</span><span class="ctx-hint">${Math.round((epObj.volume.masterScalar || 0) * 100)}%</span></button>` : ''}
+        ${epObj.state === 'Active' ? `<button class="ctx-item" data-ctx="epDefAll"><span>★ Set Default (${epObj.dataFlow === 'Capture' ? 'Mic' : 'Playback'})</span><span class="ctx-hint">All roles</span></button>` : ''}
+        ${epObj.state === 'Active' ? `<button class="ctx-item" data-ctx="epDefComms"><span>Set Default Communications</span><span class="ctx-hint">Comms</span></button>` : ''}
+        ${epObj.state === 'Active' && epObj.dataFlow === 'Render' ? `<button class="ctx-item" data-ctx="epTone"><span>♪ Play Test Tone (440 Hz)</span><span class="ctx-hint">1.2s</span></button>` : ''}
+        <button class="ctx-item" data-ctx="openSoundSettings"><span>Windows Sound Settings</span><span class="ctx-hint">OS</span></button>
+        <div class="ctx-sep"></div>` : ''}
+      ${pn ? `
+        <div class="ctx-section-lbl">DSP / Plugin</div>
+        <button class="ctx-item" data-ctx="plToggle"><span>${rt?.isRunning ? '■ Stop DSP Engine' : '▶ Start DSP Engine'}</span><span class="ctx-hint">${esc(pn.kind)}</span></button>
+        ${(pn.kind === 'VST2' || pn.kind === 'VST3') ? `<button class="ctx-item" data-ctx="plGui"><span>Open Plugin GUI</span><span class="ctx-hint">Window</span></button>` : ''}
+        <div class="ctx-sep"></div>` : ''}
+      <div class="ctx-section-lbl">Node &amp; Lane</div>
       <button class="ctx-item" data-ctx="inspect"><span>Inspect Details</span><span class="ctx-hint">Panel</span></button>
       <button class="ctx-item" data-ctx="trace"><span>Focus &amp; Zoom to Node</span><span class="ctx-hint">Zoom</span></button>
-      ${pn ? `<div class="ctx-sep"></div>
-        <button class="ctx-item" data-ctx="plToggle"><span>${rt?.isRunning ? '■ Stop DSP Engine' : '▶ Start DSP Engine'}</span><span class="ctx-hint">${esc(pn.kind)}</span></button>
-        ${(pn.kind === 'VST2' || pn.kind === 'VST3') ? `<button class="ctx-item" data-ctx="plGui"><span>Open Plugin GUI</span><span class="ctx-hint">Window</span></button>` : ''}` : ''}
+      <button class="ctx-item" data-ctx="pin"><span>${isPinned ? 'Unpin Node' : '📌 Pin Node (Always Show)'}</span><span class="ctx-hint">${isPinned ? 'Pinned' : 'Keep'}</span></button>
+      <button class="ctx-item" data-ctx="copyTitle"><span>Copy Title</span><span class="ctx-hint">Copy</span></button>
+      <button class="ctx-item" data-ctx="copyId"><span>Copy Node ID</span><span class="ctx-hint">ID</span></button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-ctx="top" ${isFirst ? 'disabled' : ''}><span>⤒ Move to Top</span><span class="ctx-hint">Lane</span></button>
+      <button class="ctx-item" data-ctx="up" ${isFirst ? 'disabled' : ''}><span>↑ Move Up</span><span class="ctx-hint">Lane</span></button>
+      <button class="ctx-item" data-ctx="down" ${isLast ? 'disabled' : ''}><span>↓ Move Down</span><span class="ctx-hint">Lane</span></button>
+      <button class="ctx-item" data-ctx="bottom" ${isLast ? 'disabled' : ''}><span>⤓ Move to Bottom</span><span class="ctx-hint">Lane</span></button>
       <div class="ctx-sep"></div>
       <button class="ctx-item danger" data-ctx="hide"><span>Hide ${node._groupedItems ? 'Group' : 'Node'}</span><span class="ctx-hint">Display ▾</span></button>`;
 
-    nodeContextMenu.style.display = 'flex';
-    const mw = nodeContextMenu.offsetWidth || 220;
-    const mh = nodeContextMenu.offsetHeight || 280;
-    const left = Math.min(window.innerWidth - mw - 10, Math.max(8, ev.clientX));
-    const top = Math.min(window.innerHeight - mh - 10, Math.max(8, ev.clientY));
-    nodeContextMenu.style.left = `${left}px`;
-    nodeContextMenu.style.top = `${top}px`;
-
-    nodeContextMenu.onclick = (ce) => {
+    openCtxMenu(ev, html, (ce) => {
       const btn = ce.target.closest('[data-ctx]');
       if (!btn || btn.disabled) return;
       const act = btn.dataset.ctx;
@@ -4125,6 +4599,10 @@
         renderRoutingMap();
       } else if (act === 'trace') {
         locateOnMap(cardId);
+      } else if (act === 'copyTitle') {
+        copyTextToast(node.title, 'node title');
+      } else if (act === 'copyId') {
+        copyTextToast(cardId, 'node ID');
       } else if (act === 'plToggle' && pn) {
         postCmd(rt?.isRunning ? 'stopPluginEngine' : 'startPluginEngine', { id: pn.id });
       } else if (act === 'plGui' && pn) {
@@ -4139,11 +4617,146 @@
       } else if (act === 'appFolder' && appSess?.exePath) {
         postCmd('openFileLocation', { path: appSess.exePath });
       } else if (act === 'appCopyPid' && appSess) {
-        navigator.clipboard?.writeText(String(appSess.processId)).then(() => showToast(`Copied PID ${appSess.processId}`)).catch(() => {});
+        copyTextToast(appSess.processId, `PID ${appSess.processId}`);
       } else if (act === 'appCopyPath' && appSess?.exePath) {
-        navigator.clipboard?.writeText(appSess.exePath).then(() => showToast('Copied executable path')).catch(() => {});
+        copyTextToast(appSess.exePath, 'executable path');
+      } else if (act === 'epMute' && epObj?.volume) {
+        const nextMute = !epObj.volume.isMuted;
+        epObj.volume.isMuted = nextMute;
+        renderRoutingMap();
+        postCmd('setEndpointVolume', { endpointId: epObj.id, mute: nextMute });
+      } else if (act === 'epDefAll' && epObj) {
+        postCmd('setDefaultEndpoint', { endpointId: epObj.id, role: 'All' });
+      } else if (act === 'epDefComms' && epObj) {
+        postCmd('setDefaultEndpoint', { endpointId: epObj.id, role: 'Communications' });
+      } else if (act === 'epTone' && epObj) {
+        postCmd('playTestTone', { endpointId: epObj.id, channel: 'stereo', freqHz: 440, durationMs: 1200 });
+      } else if (act === 'openSoundSettings') {
+        postCmd('openSoundSettings', { uri: 'ms-settings:sound' });
       }
-    };
+    });
+  });
+
+  // Right-click context menu on SVG wires
+  wireHitSvg?.addEventListener('contextmenu', (ev) => {
+    const hit = ev.target.closest('.wire-hit');
+    if (!hit) return;
+    const edgeId = hit.dataset.edgeId;
+    const edge = state._mapEdgesById?.get(edgeId);
+    if (!edge) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const fromNode = state._mapNodesById?.get(edge.fromId);
+    const toNode = state._mapNodesById?.get(edge.toId);
+    const fromLabel = fromNode?.title || edge.fromId;
+    const toLabel = toNode?.title || edge.toId;
+    const flowCls = edge.flow === 'Capture' ? 'capture' : (edge.flow === 'Bidirectional' ? 'virtual' : '');
+    const isPlugWire = edge.kind === 'PluginInput' || edge.kind === 'PluginOutput' || edge.kind === 'PluginChain';
+    const html = `
+      <div class="ctx-head ${flowCls}">
+        <div class="ctx-title">${esc(fromLabel)} → ${esc(toLabel)}</div>
+        <div class="ctx-sub">${esc(edge.flow)} · ${esc(edge.kind)}${edge.hasLiveAudio ? ' · ● Live' : ''}</div>
+      </div>
+      <button class="ctx-item" data-wctx="inspect"><span>Inspect Connection</span><span class="ctx-hint">Panel</span></button>
+      <button class="ctx-item" data-wctx="focusFrom"><span>Focus Source Node</span><span class="ctx-hint">Start</span></button>
+      <button class="ctx-item" data-wctx="focusTo"><span>Focus Target Node</span><span class="ctx-hint">End</span></button>
+      <button class="ctx-item" data-wctx="copyRoute"><span>Copy Route Summary</span><span class="ctx-hint">Copy</span></button>
+      ${isPlugWire ? `<div class="ctx-sep"></div><button class="ctx-item danger" data-wctx="disconnect"><span>✂ Disconnect Wire</span><span class="ctx-hint">Del</span></button>` : ''}`;
+    openCtxMenu(ev, html, (ce) => {
+      const btn = ce.target.closest('[data-wctx]');
+      if (!btn) return;
+      const act = btn.dataset.wctx;
+      hideCtxMenu();
+      if (act === 'inspect') {
+        state.selectedEdgeId = edge.id;
+        state.selectedNodeId = null;
+        inspectEdge(edge);
+        renderRoutingMap();
+      } else if (act === 'focusFrom') {
+        locateOnMap(edge.fromId);
+      } else if (act === 'focusTo') {
+        locateOnMap(edge.toId);
+      } else if (act === 'copyRoute') {
+        copyTextToast(`${fromLabel} -> ${toLabel} (${edge.label || edge.kind})`, 'route summary');
+      } else if (act === 'disconnect') {
+        disconnectPluginEdge(edge);
+      }
+    });
+  });
+
+  // Right-click context menu on empty map canvas
+  mapViewport?.addEventListener('contextmenu', (ev) => {
+    if (ev.target.closest('.node-card, .wire-hit, .canvas-controls, .signal-path-bar, .multi-select-bar, .empty-map-overlay')) return;
+    ev.preventDefault();
+    const hidCnt = state.hiddenNodeIds.size;
+    const pinCnt = state.pinnedNodeIds.size;
+    const hasCustomOrd = Object.keys(state.nodeOrder || {}).length > 0;
+    const html = `
+      <div class="ctx-head canvas">
+        <div class="ctx-title">Routing Map</div>
+        <div class="ctx-sub">${Math.round(state.zoom * 100)}% zoom · ${state.paused ? 'Paused' : 'Live telemetry'}</div>
+      </div>
+      <div class="ctx-section-lbl">View</div>
+      <button class="ctx-item" data-cctx="fit"><span>Fit Graph to Window</span><span class="ctx-hint">F</span></button>
+      <button class="ctx-item" data-cctx="zoom100"><span>Reset Zoom to 100%</span><span class="ctx-hint">1:1</span></button>
+      <button class="ctx-item ${state.autoAlign !== false ? 'active-item' : ''}" data-cctx="toggleAlign"><span>${state.autoAlign !== false ? '✓ ' : ''}Auto-Align Side-by-Side</span><span class="ctx-hint">${state.autoAlign !== false ? 'ON' : 'OFF'}</span></button>
+      <button class="ctx-item ${state.flowFilter === 'activeSignal' ? 'active-item' : ''}" data-cctx="toggleActive"><span>${state.flowFilter === 'activeSignal' ? '✓ ' : ''}Active Signal Only</span><span class="ctx-hint">Filter</span></button>
+      <div class="ctx-sep"></div>
+      <div class="ctx-section-lbl">Telemetry &amp; Layout</div>
+      <button class="ctx-item" data-cctx="togglePause"><span>${state.paused ? '▶ Resume Live Updates' : '⏸ Pause Live Updates'}</span><span class="ctx-hint">${state.paused ? 'Paused' : 'Live'}</span></button>
+      <button class="ctx-item" data-cctx="refresh"><span>↻ Force Full Refresh</span><span class="ctx-hint">Scan</span></button>
+      ${hidCnt > 0 ? `<button class="ctx-item" data-cctx="unhideAll"><span>Show All Hidden Nodes</span><span class="ctx-hint">${hidCnt}</span></button>` : ''}
+      ${pinCnt > 0 ? `<button class="ctx-item" data-cctx="unpinAll"><span>Unpin All Nodes</span><span class="ctx-hint">${pinCnt}</span></button>` : ''}
+      ${hasCustomOrd ? `<button class="ctx-item" data-cctx="resetOrd"><span>Reset Custom Lane Order</span><span class="ctx-hint">⇅</span></button>` : ''}
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-cctx="exportSnap"><span>Export Snapshot JSON</span><span class="ctx-hint">.json</span></button>
+      <button class="ctx-item" data-cctx="settings"><span>Open Settings</span><span class="ctx-hint">Prefs</span></button>`;
+    openCtxMenu(ev, html, (ce) => {
+      const btn = ce.target.closest('[data-cctx]');
+      if (!btn) return;
+      const act = btn.dataset.cctx;
+      hideCtxMenu();
+      if (act === 'fit') fitView(true);
+      else if (act === 'zoom100') {
+        const vw = mapViewport.clientWidth || 1000;
+        const vh = mapViewport.clientHeight || 700;
+        const ratio = 1.0 / state.zoom;
+        animateCameraTo(1.0, vw / 2 - (vw / 2 - state.panX) * ratio, vh / 2 - (vh / 2 - state.panY) * ratio, 240);
+      } else if (act === 'toggleAlign') {
+        state.autoAlign = state.autoAlign === false;
+        if (autoAlignToggle) autoAlignToggle.checked = state.autoAlign;
+        syncToolbarMenuMeta();
+        persistSettings();
+        renderRoutingMap();
+      } else if (act === 'toggleActive') {
+        state.flowFilter = state.flowFilter === 'activeSignal' ? 'all' : 'activeSignal';
+        document.querySelectorAll('#flowFilters .pill').forEach(p => p.classList.toggle('active', p.dataset.flow === state.flowFilter));
+        syncToolbarMenuMeta();
+        persistSettings();
+        renderActiveView();
+      } else if (act === 'togglePause') pauseBtn?.click();
+      else if (act === 'refresh') postCmd('refresh');
+      else if (act === 'unhideAll') {
+        state.hiddenNodeIds.clear();
+        syncToolbarMenuMeta();
+        persistSettings();
+        renderRoutingMap();
+        showToast('All hidden nodes restored.');
+      } else if (act === 'unpinAll') {
+        state.pinnedNodeIds.clear();
+        syncToolbarMenuMeta();
+        persistSettings();
+        renderRoutingMap();
+        showToast('Cleared all pinned nodes.');
+      } else if (act === 'resetOrd') {
+        state.nodeOrder = {};
+        syncToolbarMenuMeta();
+        persistSettings();
+        renderRoutingMap();
+        showToast('Reset custom lane order.');
+      } else if (act === 'exportSnap') postCmd('exportJson');
+      else if (act === 'settings') inspectSettings();
+    });
   });
 
   // Direct vertical lane drag by dragging a node's top bar (.node-top)
@@ -4488,6 +5101,7 @@
     if (fp) {
       ev.stopPropagation();
       state.appFilter = fp.dataset.appFilter || 'all';
+      persistSettings();
       renderRoutingMap();
       return;
     }
@@ -4495,6 +5109,7 @@
     if (ap) {
       ev.stopPropagation();
       state.apiFilter = ap.dataset.apiFilter || 'all';
+      persistSettings();
       renderRoutingMap();
       return;
     }
@@ -4502,6 +5117,7 @@
     if (epf) {
       ev.stopPropagation();
       state.epFilter = epf.dataset.epFilter || 'all';
+      persistSettings();
       renderRoutingMap();
       return;
     }
@@ -4509,6 +5125,7 @@
     if (s3f) {
       ev.stopPropagation();
       state.stage3Filter = s3f.dataset.s3Filter || 'all';
+      persistSettings();
       renderRoutingMap();
       return;
     }
@@ -4516,6 +5133,7 @@
     if (s4f) {
       ev.stopPropagation();
       state.stage4Filter = s4f.dataset.s4Filter || 'all';
+      persistSettings();
       renderRoutingMap();
       return;
     }
@@ -4523,6 +5141,7 @@
     if (s5f) {
       ev.stopPropagation();
       state.stage5Filter = s5f.dataset.s5Filter || 'all';
+      persistSettings();
       renderRoutingMap();
       return;
     }
@@ -4530,6 +5149,7 @@
     if (s6f) {
       ev.stopPropagation();
       state.stage6Filter = s6f.dataset.s6Filter || 'all';
+      persistSettings();
       renderRoutingMap();
       return;
     }
@@ -4563,6 +5183,7 @@
         const aid = qBtn.dataset.qAsioToggle;
         if (state.expandedAsioIds.has(aid)) state.expandedAsioIds.delete(aid);
         else state.expandedAsioIds.add(aid);
+        persistSettings();
         renderRoutingMap();
       } else if (qBtn.dataset.qPlCh) {
         const pn = (state.snapshot?.plugins?.nodes || []).find(x => x.id === qBtn.dataset.qPlCh);
@@ -5424,6 +6045,7 @@
 
     wrap.querySelector('#legHideUnmappedChk')?.addEventListener('change', (e) => {
       state.legacyHideUnmapped = e.target.checked;
+      persistSettings();
       renderLegacyTab();
     });
     wrap.querySelector('#legReprobeAsioBtn')?.addEventListener('click', () => {
@@ -5777,14 +6399,52 @@
     }
   }
 
+  function getIssueHint(msg) {
+    if (!msg) return '';
+    if (msg.startsWith('SRC active:'))
+      return 'How to fix: Set Hardware Format to match Mix SR (or enable Ex.A and use Exclusive/WDM-KS/ASIO in your app to bypass audiodg.exe resampling).';
+    if (msg.startsWith('Channel mismatch:'))
+      return 'How to fix: Match Hardware Format channel count to Mix channels if supported. On Bluetooth HFP headsets (e.g. 3ch→1ch), this is normal — use Exclusive/WDM-KS or a dedicated mic to bypass.';
+    if (msg.includes('Disable_SysFx is not set to 1'))
+      return 'How to fix: Click Fix (or toggle APOs / SysFx OFF) to bypass Windows software effects & Voice Clarity.';
+    if (msg.startsWith('Idle sleep timeout:'))
+      return 'How to fix: Set Driver Idle Sleep to 0s (Always Awake) to stop wakeup clicks or mic start delays.';
+    return '';
+  }
+
   function renderHealthSection(issues, level, title = 'Health & Mismatch Diagnostics') {
     if (!issues || !issues.length) return '';
     const cls = level === 'error' ? 'error' : 'warn';
+    const curNodeId = state.selectedNodeId || (state.selectedInspect?.refType === 'Endpoint' ? `ep:${state.selectedInspect.refId}` : '');
+    const itemsHtml = issues.map((msg, i) => {
+      const hint = getIssueHint(msg);
+      const fix = resolveIssueFix({ msg, nodeId: curNodeId, edgeId: state.selectedEdgeId });
+      return `<div class="health-item ${cls}">
+        <div class="health-item-head">
+          <span style="min-width:0">${level === 'error' ? '✖ ' : '⚠ '}${esc(msg)}</span>
+          ${fix ? `<button type="button" class="mini-btn fix-btn" data-insp-fix-idx="${i}" data-tip="${esc(fix.tip)}">${esc(fix.label)}</button>` : ''}
+        </div>
+        ${hint ? `<div class="health-item-hint">${esc(hint)}</div>` : ''}
+      </div>`;
+    }).join('');
+    if (!state._inspFixBindings) {
+      state._inspFixBindings = true;
+      inspBody.addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-insp-fix-idx]');
+        if (!b) return;
+        const list = state._lastInspFixes || [];
+        const fx = list[Number(b.dataset.inspFixIdx)];
+        if (fx) {
+          b.disabled = true;
+          b.textContent = '…';
+          postCmd(fx.cmd, fx.payload);
+        }
+      });
+    }
+    state._lastInspFixes = issues.map(msg => resolveIssueFix({ msg, nodeId: curNodeId, edgeId: state.selectedEdgeId }));
     return `<div class="insp-group">
       <div class="insp-group-title">${esc(title)} (${issues.length})</div>
-      <div class="health-box">
-        ${issues.map(msg => `<div class="health-item ${cls}">${level === 'error' ? '✖ ' : '⚠ '}${esc(msg)}</div>`).join('')}
-      </div>
+      <div class="health-box">${itemsHtml}</div>
     </div>`;
   }
 
@@ -6056,6 +6716,79 @@
       }
     }
 
+    // 14. SRC active: Mix X Hz != Device Y Hz
+    const srcActMatch = msg.match(/^SRC active: Mix (\d+) Hz ≠ Device (\d+) Hz/);
+    if (srcActMatch && node?.refType === 'Endpoint') {
+      const ep = epById.get(node.refId);
+      const wantSr = Number(srcActMatch[1]);
+      const fmt = findSupportedFormatForRate(ep, wantSr);
+      if (ep && fmt) {
+        return {
+          label: `Fix → ${wantSr / 1000}k`,
+          tip: `Set '${ep.friendlyName}' hardware format to ${fmt.label} to eliminate SRC.`,
+          key: `epfmt:${ep.id}:${wantSr}`,
+          cmd: 'setEndpointFormat',
+          payload: { endpointId: ep.id, sampleRate: fmt.sampleRate, bitsPerSample: fmt.bitsPerSample, channels: fmt.channels, isFloat: fmt.isFloat }
+        };
+      }
+      if (ep && !ep.allowExclusiveMode) {
+        return {
+          label: 'Enable Ex.A',
+          tip: 'Enable Exclusive Mode (Ex.A) so apps can bypass audiodg.exe resampling.',
+          key: `excl:${ep.id}`,
+          cmd: 'setExclusiveMode',
+          payload: { endpointId: ep.id, allow: true }
+        };
+      }
+      if (ep) {
+        return {
+          label: 'Sound Settings',
+          tip: 'Open Windows Sound Settings to review/change hardware format.',
+          key: `snd:${ep.id}`,
+          cmd: 'openSoundSettings',
+          payload: { uri: 'ms-settings:sound' }
+        };
+      }
+    }
+
+    // 15. Channel mismatch: Mix Xch != Device Ych
+    const chMisMatch = msg.match(/^Channel mismatch: Mix (\d+)ch ≠ Device (\d+)ch/);
+    if (chMisMatch && node?.refType === 'Endpoint') {
+      const ep = epById.get(node.refId);
+      const wantCh = Number(chMisMatch[1]);
+      const curSr = ep?.deviceFormat?.sampleRate || 0;
+      const fmt = ep && curSr > 0
+        ? (ep.supportedFormats || []).find(f => f.sampleRate === curSr && f.channels === wantCh)
+        : null;
+      if (ep && fmt) {
+        return {
+          label: `Fix → ${wantCh}ch`,
+          tip: `Change '${ep.friendlyName}' to ${fmt.label} to match Mix channels.`,
+          key: `epfmt:${ep.id}:${curSr}:${wantCh}`,
+          cmd: 'setEndpointFormat',
+          payload: { endpointId: ep.id, sampleRate: fmt.sampleRate, bitsPerSample: fmt.bitsPerSample, channels: fmt.channels, isFloat: fmt.isFloat }
+        };
+      }
+      if (ep && !ep.allowExclusiveMode) {
+        return {
+          label: 'Enable Ex.A',
+          tip: 'Enable Exclusive Mode (Ex.A) to allow direct hardware access without channel up/downmix.',
+          key: `excl:${ep.id}`,
+          cmd: 'setExclusiveMode',
+          payload: { endpointId: ep.id, allow: true }
+        };
+      }
+      if (ep) {
+        return {
+          label: 'Sound Settings',
+          tip: 'Open Windows Sound Settings (common on BT HFP 3ch→1ch; switch to A2DP or dedicated mic to avoid).',
+          key: `snd:${ep.id}`,
+          cmd: 'openSoundSettings',
+          payload: { uri: 'ms-settings:sound' }
+        };
+      }
+    }
+
     return null;
   }
 
@@ -6112,6 +6845,7 @@
                 </div>
               </div>
               <div>${esc(it.msg)}</div>
+              ${(() => { const h = getIssueHint(it.msg); return h ? `<div class="health-item-hint">${esc(h)}</div>` : ''; })()}
             </div>`).join('')}
           </div>
         </div>`;
@@ -6388,6 +7122,8 @@
         ${rowSwitch('setDiagLog', 'Diagnostic Error Logging', 'Logs non-fatal internal errors to diag.log (0% overhead when OFF).', !!state.diagnosticLogging)}
         <div class="kv-row" style="margin-top:6px"><div class="kv-k">Settings File</div><div class="kv-v mono" style="font-size:10px;word-break:break-all">${esc(state.settingsPath || 'Documents\\AudioRouteMap\\settings.json')}</div></div>
         <div class="settings-actions">
+          <button type="button" class="ctrl-btn" id="setExportBtn">Export Settings…</button>
+          <button type="button" class="ctrl-btn" id="setImportBtn">Import Settings…</button>
           <button type="button" class="ctrl-btn" id="setOpenFolderBtn">Open Settings Folder</button>
           <button type="button" class="ctrl-btn" id="setOpenLogBtn">Open Diag Log</button>
           <button type="button" class="ctrl-btn" id="setResetUiBtn">Reset UI Defaults</button>
@@ -6436,6 +7172,8 @@
       persistSettings();
       showToast(`Polling interval set to ${ms / 1000}s.`);
     });
+    document.getElementById('setExportBtn')?.addEventListener('click', () => { flushPersistSettings(); postCmd('exportSettings'); });
+    document.getElementById('setImportBtn')?.addEventListener('click', () => postCmd('importSettings'));
     document.getElementById('setOpenFolderBtn')?.addEventListener('click', () => postCmd('openSettingsFolder'));
     document.getElementById('setOpenLogBtn')?.addEventListener('click', () => postCmd('openDiagLog'));
     document.getElementById('setResetUiBtn')?.addEventListener('click', () => {
@@ -6446,7 +7184,7 @@
   function inspectAbout() {
     inspector.classList.remove('collapsed');
     state.selectedInspect = { refType: 'About', refId: 'about', nodeId: null };
-    const ver = state.appVersion || '3.1.0';
+    const ver = state.appVersion || '3.4.0';
     const flavor = state.appFlavor || 'Framework-Dependent';
     const u = state.lastUpdateInfo;
     const isChecking = !!state.checkingUpdate;
@@ -6931,11 +7669,82 @@
       state.inspScrollTop = 0;
       inspBody.scrollTop = 0;
     }
+    if (inspFilterInput?.value) applyInspectorFilter();
   }
 
-  function inspectReference(refType, refId, graphNode) {
+  // Floating Inspector: Back navigation stack, drag-to-resize, and live field filter
+  const inspBackBtn = document.getElementById('inspBackBtn');
+  const inspFilterInput = document.getElementById('inspFilterInput');
+  const inspResizer = document.getElementById('inspResizer');
+  state.inspHistory = [];
+  const savedInspW = Number(localStorage.getItem('arm.inspWidth') || 410);
+  if (savedInspW >= 320 && savedInspW <= 640) {
+    inspector.style.width = `${savedInspW}px`;
+    document.documentElement.style.setProperty('--insp-w', `${savedInspW}px`);
+  }
+  const applyInspectorFilter = () => {
+    const q = (inspFilterInput?.value || '').trim().toLowerCase();
+    inspBody.querySelectorAll('.insp-group').forEach(grp => {
+      if (!q) {
+        grp.style.display = '';
+        grp.querySelectorAll('.kv-row').forEach(r => { r.style.display = ''; });
+        return;
+      }
+      const titleHit = (grp.querySelector('.insp-group-title')?.textContent || '').toLowerCase().includes(q);
+      const rows = grp.querySelectorAll('.kv-row');
+      if (titleHit || rows.length === 0) {
+        grp.style.display = titleHit ? '' : ((grp.textContent || '').toLowerCase().includes(q) ? '' : 'none');
+        rows.forEach(r => { r.style.display = ''; });
+      } else {
+        let anyRow = false;
+        rows.forEach(r => {
+          const hit = (r.textContent || '').toLowerCase().includes(q);
+          r.style.display = hit ? '' : 'none';
+          if (hit) anyRow = true;
+        });
+        grp.style.display = anyRow ? '' : 'none';
+      }
+    });
+  };
+  inspFilterInput?.addEventListener('input', applyInspectorFilter);
+  inspBackBtn?.addEventListener('click', () => {
+    const prev = state.inspHistory.pop();
+    inspBackBtn.style.display = state.inspHistory.length ? 'inline-flex' : 'none';
+    if (prev) inspectReference(prev.refType, prev.refId, prev.graphNode, true);
+  });
+  inspResizer?.addEventListener('mousedown', (ev) => {
+    ev.preventDefault();
+    inspector.classList.add('resizing');
+    const startX = ev.clientX;
+    const startW = inspector.offsetWidth || 410;
+    const onMove = (me) => {
+      const nextW = Math.max(320, Math.min(Math.min(640, window.innerWidth - 36), startW + (startX - me.clientX)));
+      inspector.style.width = `${nextW}px`;
+      document.documentElement.style.setProperty('--insp-w', `${nextW}px`);
+    };
+    const onUp = () => {
+      inspector.classList.remove('resizing');
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      const w = inspector.offsetWidth || 410;
+      state.inspectorWidth = w;
+      try { localStorage.setItem('arm.inspWidth', String(w)); } catch {}
+      persistSettings();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+
+  function inspectReference(refType, refId, graphNode, fromHistory = false) {
     if (!state.snapshot) return;
+    if (!fromHistory && state.selectedInspect &&
+        (state.selectedInspect.refType !== refType || state.selectedInspect.refId !== refId)) {
+      state.inspHistory.push({ refType: state.selectedInspect.refType, refId: state.selectedInspect.refId });
+      if (state.inspHistory.length > 16) state.inspHistory.shift();
+      if (inspBackBtn) inspBackBtn.style.display = 'inline-flex';
+    }
     inspector.classList.remove('collapsed');
+    signalPathBar?.classList.add('insp-open');
     // Track the currently inspected object regardless of which tab opened it so live refreshes never revert to an old map node
     const keepSplitAsio = !graphNode && state.selectedNodeId && refType === 'Asio' &&
       (state.selectedNodeId === `asio:${refId}::IN` || state.selectedNodeId === `asio:${refId}::OUT`);
@@ -7088,7 +7897,7 @@
         html += `<div class="insp-group">
           <div class="insp-group-title" data-tip="Click each icon card to toggle that specific audio effect individually, or click Bypass All at Once below.">Effects &amp; Bypass Controls</div>
           <div class="ctrl-block">
-            <div class="ctrl-row">
+            <div class="ctrl-row" data-tip="Shared Mixer (audiodg.exe) mixes multiple apps into 32-bit float and hosts APOs. You cannot disable it while sharing a device; to bypass it, enable Ex.A and use Exclusive Mode, WDM-KS, or ASIO in your app. SRC only runs when Mix sample rate ≠ Device sample rate; Ch Mix runs when channel counts differ.">
               <label>audiodg.exe Path</label>
               <span class="tag ${audiodgTagCls}">${esc(audiodgStatus)}</span>
             </div>
@@ -7173,6 +7982,19 @@
         : null;
       if (epKd && epKd.driverClassSubKey && epKd.powerIdleConservationSec !== undefined && epKd.powerIdleConservationSec !== null) {
         html += renderDriverPowerSection(epKd);
+      }
+      const kwStage = (ep.apoPipeline?.stages || []).find(st => /keyword|kd/i.test((st.stage || '') + ' ' + (st.apo?.friendlyName || '')));
+      const sigModes = ep.signalProcessingModes || [];
+      if (sigModes.length > 0 || kwStage) {
+        const modeChips = sigModes.map(m => `<span class="node-chip">${esc(m)}</span>`).join('');
+        html += `<div class="insp-group">
+          <div class="insp-group-title" data-tip="Hardware/OS signal-processing modes and always-on wake-word APOs advertised in FxProperties. Applies universally to Intel SST, AMD ACP, Qualcomm, Realtek, USB, and Bluetooth endpoints.">DSP Modes &amp; Wake-Word Pipeline</div>
+          <div class="ctrl-block">
+            ${sigModes.length > 0 ? `<div class="kv-row" style="padding:2px 0;border:none"><div class="kv-k">Signal Modes</div><div class="node-chips" style="margin-top:0;justify-content:flex-end">${modeChips}</div></div>` : ''}
+            ${kwStage ? `<div class="kv-row" style="padding:4px 0 0;border:none"><div class="kv-k">Keyword MFX</div><div class="kv-v mono" style="font-size:10.5px">${esc(kwStage.apo?.friendlyName || kwStage.stage)}${ep.disableSysFx ? ' · Bypassed' : ' · Active'}</div></div>` : ''}
+            <div class="insp-note" style="margin-top:6px">Firmware-level DSP (mic-array geometry, PDM decimation, BT SCO/A2DP codec DSP) runs inside the driver/hardware and cannot be disabled by Windows APIs. Use <strong>APOs / SysFx OFF</strong> above to bypass software APOs and <strong>Idle Sleep → 0s</strong> to prevent wakeup clicks/delays.</div>
+          </div>
+        </div>`;
       }
       html += `<div class="insp-group">
         <div class="insp-group-title">What You Can Edit Per Stage</div>

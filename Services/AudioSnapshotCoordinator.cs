@@ -81,17 +81,37 @@ internal sealed class AudioSnapshotCoordinator
             var extraHardwareIds = endpoints
                 .Select(e => e.Topology.HardwareDeviceId)
                 .Where(id => !string.IsNullOrWhiteSpace(id))
-                .Distinct(StringComparer.OrdinalIgnoreCase);
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
-            var kernelDevices = _kernelCollector.CollectAudioKernelDevices(extraHardwareIds);
-            BluetoothTelemetryService.PopulateAll(kernelDevices);
-            DriverConfigService.PopulateAll(endpoints, kernelDevices);
-            var legacyApis = _legacyCollector.Collect(endpoints, kernelDevices);
-            var services = _serviceCollector.CollectAudioServices();
-            var registeredApos = _apoCollector.CollectAllRegisteredApos();
-            var virtualRouters = _virtualRouterCollector.Collect(endpoints, kernelDevices);
-            var systemConfig = SystemAudioConfigService.Collect();
-            var plugins = VstPluginService.BuildSnapshot(forceScan: false);
+            // Parallelize independent CPU/Registry/IPC/File collectors across cores
+            var kernelTask = Task.Run(() =>
+            {
+                var kds = _kernelCollector.CollectAudioKernelDevices(extraHardwareIds);
+                BluetoothTelemetryService.PopulateAll(kds);
+                DriverConfigService.PopulateAll(endpoints, kds);
+                return kds;
+            });
+            var servicesTask = Task.Run(() => _serviceCollector.CollectAudioServices());
+            var aposTask = Task.Run(() => _apoCollector.CollectAllRegisteredApos());
+            var sysCfgTask = Task.Run(() => SystemAudioConfigService.Collect());
+            var pluginsTask = Task.Run(() => VstPluginService.BuildSnapshot(forceScan: false));
+
+            Task.WaitAll(kernelTask, servicesTask, aposTask, sysCfgTask, pluginsTask);
+
+            var kernelDevices = kernelTask.Result;
+            var services = servicesTask.Result;
+            var registeredApos = aposTask.Result;
+            var systemConfig = sysCfgTask.Result;
+            var plugins = pluginsTask.Result;
+
+            // Legacy APIs & Virtual Routers need kernelDevices
+            var legacyTask = Task.Run(() => _legacyCollector.Collect(endpoints, kernelDevices));
+            var routersTask = Task.Run(() => _virtualRouterCollector.Collect(endpoints, kernelDevices));
+            Task.WaitAll(legacyTask, routersTask);
+
+            var legacyApis = legacyTask.Result;
+            var virtualRouters = routersTask.Result;
             ApplyRouterExclusiveFlags(endpoints, virtualRouters);
 
             bool isElevated = false;
@@ -138,11 +158,16 @@ internal sealed class AudioSnapshotCoordinator
                 return CollectFullSnapshot();
 
             var sw = Stopwatch.StartNew();
-            var (topologyChanged, sessions) = _coreAudioCollector.CollectFastUpdate(_lastFullSnapshot.Endpoints);
+            var fastTask = Task.Run(() => _coreAudioCollector.CollectFastUpdate(_lastFullSnapshot.Endpoints));
+            var routerTask = Task.Run(() => _virtualRouterCollector.Collect(_lastFullSnapshot.Endpoints, _lastFullSnapshot.KernelDevices));
+            var plugTask = Task.Run(() => VstPluginService.BuildSnapshot(forceScan: false));
+            Task.WaitAll(fastTask, routerTask, plugTask);
+
+            var (topologyChanged, sessions) = fastTask.Result;
             if (topologyChanged)
                 return CollectFullSnapshot();
 
-            var routers = _virtualRouterCollector.Collect(_lastFullSnapshot.Endpoints, _lastFullSnapshot.KernelDevices);
+            var routers = routerTask.Result;
             ApplyRouterExclusiveFlags(_lastFullSnapshot.Endpoints, routers);
 
             var next = new AudioSnapshot
@@ -160,7 +185,7 @@ internal sealed class AudioSnapshotCoordinator
                 RegisteredApos = _lastFullSnapshot.RegisteredApos,
                 VirtualRouters = routers,
                 SystemConfig = _lastFullSnapshot.SystemConfig,
-                Plugins = VstPluginService.BuildSnapshot(forceScan: false)
+                Plugins = plugTask.Result
             };
             next.Graph = _graphBuilder.Build(next);
             sw.Stop();

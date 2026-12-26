@@ -32,6 +32,7 @@ public partial class App : System.Windows.Application
 
     private Mutex? _singleInstanceMutex;
     private Forms.NotifyIcon? _trayIcon;
+    private Forms.Timer? _trayClickTimer;
     private MainWindow? _mainWindow;
     private TrayMixerWindow? _trayMixer;
     private bool _shownTrayBalloonOnce;
@@ -402,7 +403,14 @@ public partial class App : System.Windows.Application
                 icon = new Drawing.Icon(res.Stream);
             }
 
-            var menu = new Forms.ContextMenuStrip();
+            var menu = new Forms.ContextMenuStrip
+            {
+                ShowImageMargin = true,
+                ShowCheckMargin = true,
+                Padding = new Forms.Padding(4),
+                Font = new Drawing.Font("Segoe UI", 9.25f, Drawing.FontStyle.Regular),
+                Renderer = new ThemedTrayMenuRenderer(AudioRouteMap.MainWindow.IsEffectiveLightTheme())
+            };
 
             var mixerItem = new Forms.ToolStripMenuItem("Quick Mixer (Active Apps)");
             mixerItem.Font = new Drawing.Font(mixerItem.Font, Drawing.FontStyle.Bold);
@@ -419,6 +427,96 @@ public partial class App : System.Windows.Application
                 if (_mainWindow != null) _mainWindow.RequestRefresh();
             };
 
+            var muteOutItem = new Forms.ToolStripMenuItem("Mute Default Output");
+            var muteInItem = new Forms.ToolStripMenuItem("Mute Default Mic");
+            var defOutMenu = new Forms.ToolStripMenuItem("Default Output");
+            var defInMenu = new Forms.ToolStripMenuItem("Default Input (Mic)");
+            var stopDspItem = new Forms.ToolStripMenuItem("Stop All Live DSP");
+            stopDspItem.Click += (_, _) =>
+            {
+                var r = VstAudioEngine.Instance.StopAll();
+                _trayIcon?.ShowBalloonTip(2000, "Live DSP", r.message, Forms.ToolTipIcon.Info);
+                if (_mainWindow != null) _mainWindow.RequestRefresh();
+            };
+
+            menu.Opening += (_, _) =>
+            {
+                try
+                {
+                    ApplyTrayMenuTheme(menu);
+                    var snap = _coordinator.CollectTraySnapshot(includeDeviceDetails: false);
+                    var activeOut = snap.Endpoints.Where(e => e.State == "Active" && e.DataFlow == "Render").OrderBy(e => e.FriendlyName).ToList();
+                    var activeIn = snap.Endpoints.Where(e => e.State == "Active" && e.DataFlow == "Capture").OrderBy(e => e.FriendlyName).ToList();
+                    var dOut = activeOut.FirstOrDefault(e => e.IsDefaultConsole) ?? activeOut.FirstOrDefault();
+                    var dIn = activeIn.FirstOrDefault(e => e.IsDefaultConsole) ?? activeIn.FirstOrDefault();
+
+                    muteOutItem.Enabled = dOut?.Volume != null;
+                    muteOutItem.Checked = dOut?.Volume?.IsMuted == true;
+                    muteOutItem.Text = dOut != null ? $"Mute Output ({ShortTrayName(dOut.FriendlyName)})" : "Mute Default Output";
+
+                    muteInItem.Enabled = dIn?.Volume != null;
+                    muteInItem.Checked = dIn?.Volume?.IsMuted == true;
+                    muteInItem.Text = dIn != null ? $"Mute Mic ({ShortTrayName(dIn.FriendlyName)})" : "Mute Default Mic";
+
+                    defOutMenu.DropDownItems.Clear();
+                    foreach (var ep in activeOut)
+                    {
+                        var it = new Forms.ToolStripMenuItem(ep.FriendlyName) { Checked = ep.IsDefaultConsole };
+                        string id = ep.Id;
+                        it.Click += async (_, _) =>
+                        {
+                            await Task.Run(() => _config.SetDefaultEndpoint(id, "Console"));
+                            UpdateTrayTooltip();
+                            if (_mainWindow != null) _mainWindow.RequestRefresh();
+                        };
+                        defOutMenu.DropDownItems.Add(it);
+                    }
+                    defInMenu.DropDownItems.Clear();
+                    foreach (var ep in activeIn)
+                    {
+                        var it = new Forms.ToolStripMenuItem(ep.FriendlyName) { Checked = ep.IsDefaultConsole };
+                        string id = ep.Id;
+                        it.Click += async (_, _) =>
+                        {
+                            await Task.Run(() => _config.SetDefaultEndpoint(id, "Console"));
+                            UpdateTrayTooltip();
+                            if (_mainWindow != null) _mainWindow.RequestRefresh();
+                        };
+                        defInMenu.DropDownItems.Add(it);
+                    }
+
+                    int dspRun = VstAudioEngine.Instance.RunningCount;
+                    stopDspItem.Visible = dspRun > 0;
+                    stopDspItem.Text = $"Stop All Live DSP ({dspRun})";
+
+                    UpdateTrayTooltipFromSnapshot(dOut, dIn);
+                }
+                catch (Exception ex) { AppLog.Trace("App.TrayMenu.Opening", ex); }
+            };
+
+            muteOutItem.Click += async (_, _) =>
+            {
+                var snap = await Task.Run(() => _coordinator.CollectTraySnapshot(includeDeviceDetails: false));
+                var dOut = snap.Endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Render" && e.IsDefaultConsole);
+                if (dOut?.Volume != null)
+                {
+                    await Task.Run(() => _config.SetEndpointVolume(dOut.Id, null, !dOut.Volume.IsMuted));
+                    UpdateTrayTooltip();
+                    if (_mainWindow != null) _mainWindow.RequestRefresh();
+                }
+            };
+            muteInItem.Click += async (_, _) =>
+            {
+                var snap = await Task.Run(() => _coordinator.CollectTraySnapshot(includeDeviceDetails: false));
+                var dIn = snap.Endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Capture" && e.IsDefaultConsole);
+                if (dIn?.Volume != null)
+                {
+                    await Task.Run(() => _config.SetEndpointVolume(dIn.Id, null, !dIn.Volume.IsMuted));
+                    UpdateTrayTooltip();
+                    if (_mainWindow != null) _mainWindow.RequestRefresh();
+                }
+            };
+
             var startupItem = new Forms.ToolStripMenuItem("Start with Windows (Tray)")
             {
                 Checked = StartupService.IsEnabled(),
@@ -427,7 +525,8 @@ public partial class App : System.Windows.Application
             startupItem.Click += (_, _) =>
             {
                 bool next = !StartupService.IsEnabled();
-                var r = StartupService.SetEnabled(next);
+                bool trayOnly = SettingsService.Current.AutoStartTrayOnly;
+                var r = StartupService.SetEnabled(next, trayOnly);
                 startupItem.Checked = StartupService.IsEnabled();
                 _trayIcon?.ShowBalloonTip(2000, "Windows Startup", r.message, r.ok ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
                 if (_mainWindow != null) _mainWindow.RequestRefresh();
@@ -439,7 +538,13 @@ public partial class App : System.Windows.Application
             menu.Items.Add(mixerItem);
             menu.Items.Add(openItem);
             menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add(muteOutItem);
+            menu.Items.Add(muteInItem);
+            menu.Items.Add(defOutMenu);
+            menu.Items.Add(defInMenu);
+            menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add(rawMicItem);
+            menu.Items.Add(stopDspItem);
             menu.Items.Add(startupItem);
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add(exitItem);
@@ -447,18 +552,69 @@ public partial class App : System.Windows.Application
             _trayIcon = new Forms.NotifyIcon
             {
                 Icon = icon ?? Drawing.SystemIcons.Application,
-                Text = "Windows Audio Route Map — Click for Quick Mixer",
+                Text = "Windows Audio Route Map",
                 ContextMenuStrip = menu,
                 Visible = true
+            };
+            // Debounce MouseClick against DoubleClick so double-click opens Main Window without flashing Quick Mixer
+            _trayClickTimer = new Forms.Timer { Interval = Math.Max(180, Math.Min(350, Forms.SystemInformation.DoubleClickTime / 2)) };
+            _trayClickTimer.Tick += (_, _) =>
+            {
+                _trayClickTimer.Stop();
+                Dispatcher.Invoke(ToggleTrayMixer);
             };
             _trayIcon.MouseClick += (_, e) =>
             {
                 if (e.Button == Forms.MouseButtons.Left)
-                    Dispatcher.Invoke(ToggleTrayMixer);
+                {
+                    _trayClickTimer?.Stop();
+                    _trayClickTimer?.Start();
+                }
             };
-            _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(OpenMainWindow);
+            _trayIcon.DoubleClick += (_, _) =>
+            {
+                _trayClickTimer?.Stop();
+                Dispatcher.Invoke(OpenMainWindow);
+            };
+            UpdateTrayTooltip();
         }
         catch (Exception ex) { AppLog.Trace("App.InitSystemTray", ex); }
+    }
+
+    private static string ShortTrayName(string name)
+    {
+        int p = name.IndexOf(" (", StringComparison.Ordinal);
+        string s = p > 0 ? name[..p].Trim() : name;
+        return s.Length > 20 ? s[..18] + "…" : s;
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        Task.Run(() =>
+        {
+            try
+            {
+                var snap = _coordinator.CollectTraySnapshot(includeDeviceDetails: false);
+                var dOut = snap.Endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Render" && e.IsDefaultConsole);
+                var dIn = snap.Endpoints.FirstOrDefault(e => e.State == "Active" && e.DataFlow == "Capture" && e.IsDefaultConsole);
+                Dispatcher.BeginInvoke(() => UpdateTrayTooltipFromSnapshot(dOut, dIn));
+            }
+            catch (Exception ex) { AppLog.Trace("App.UpdateTrayTooltip", ex); }
+        });
+    }
+
+    private void UpdateTrayTooltipFromSnapshot(AudioRouteMap.Models.AudioEndpointInfo? dOut, AudioRouteMap.Models.AudioEndpointInfo? dIn)
+    {
+        if (_trayIcon == null) return;
+        string outTxt = dOut?.Volume != null
+            ? (dOut.Volume.IsMuted ? "Out:MUTE" : $"Out:{Math.Round(dOut.Volume.MasterScalar * 100)}%")
+            : "Out:—";
+        string inTxt = dIn?.Volume != null
+            ? (dIn.Volume.IsMuted ? "Mic:MUTE" : $"Mic:{Math.Round(dIn.Volume.MasterScalar * 100)}%")
+            : "Mic:—";
+        string text = $"Audio Route Map · {outTxt} · {inTxt}";
+        if (text.Length > 63) text = text[..63];
+        _trayIcon.Text = text;
     }
 
     internal void OpenMainWindow()
@@ -495,9 +651,103 @@ public partial class App : System.Windows.Application
         _mainWindow.Activate();
     }
 
+    private static void ApplyTrayMenuTheme(Forms.ContextMenuStrip? menu)
+    {
+        if (menu == null) return;
+        bool light = AudioRouteMap.MainWindow.IsEffectiveLightTheme();
+        menu.Renderer = new ThemedTrayMenuRenderer(light);
+        menu.BackColor = light ? Drawing.Color.FromArgb(255, 255, 255) : Drawing.Color.FromArgb(13, 19, 31);
+        menu.ForeColor = light ? Drawing.Color.FromArgb(16, 24, 40) : Drawing.Color.FromArgb(234, 240, 248);
+        foreach (Forms.ToolStripItem it in menu.Items)
+        {
+            if (it is Forms.ToolStripMenuItem mi)
+            {
+                mi.ForeColor = menu.ForeColor;
+                if (mi.DropDown is Forms.ToolStripDropDownMenu ddm)
+                {
+                    ddm.Renderer = menu.Renderer;
+                    ddm.BackColor = menu.BackColor;
+                    ddm.ForeColor = menu.ForeColor;
+                    foreach (Forms.ToolStripItem sub in ddm.Items) sub.ForeColor = menu.ForeColor;
+                }
+            }
+        }
+    }
+
     internal void ApplyThemeToTrayMixer()
     {
-        Dispatcher.Invoke(() => _trayMixer?.ApplyTheme());
+        Dispatcher.Invoke(() =>
+        {
+            _trayMixer?.ApplyTheme();
+            ApplyTrayMenuTheme(_trayIcon?.ContextMenuStrip);
+        });
+    }
+
+    private sealed class ThemedTrayMenuRenderer : Forms.ToolStripProfessionalRenderer
+    {
+        private readonly bool _light;
+        public ThemedTrayMenuRenderer(bool light) : base(new ThemedTrayColorTable(light))
+        {
+            _light = light;
+            RoundedEdges = true;
+        }
+        protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
+        {
+            if (!e.Item.Enabled)
+                e.TextColor = _light ? Drawing.Color.FromArgb(148, 163, 184) : Drawing.Color.FromArgb(95, 110, 132);
+            else if (e.Item.Selected)
+                e.TextColor = _light ? Drawing.Color.FromArgb(2, 6, 23) : Drawing.Color.White;
+            else
+                e.TextColor = _light ? Drawing.Color.FromArgb(16, 24, 40) : Drawing.Color.FromArgb(234, 240, 248);
+            base.OnRenderItemText(e);
+        }
+        protected override void OnRenderItemCheck(Forms.ToolStripItemImageRenderEventArgs e)
+        {
+            var rect = new Drawing.Rectangle(e.ImageRectangle.X - 1, e.ImageRectangle.Y - 1, e.ImageRectangle.Width + 2, e.ImageRectangle.Height + 2);
+            var accent = _light ? Drawing.Color.FromArgb(2, 132, 199) : Drawing.Color.FromArgb(56, 189, 248);
+            var fill = _light ? Drawing.Color.FromArgb(224, 242, 254) : Drawing.Color.FromArgb(22, 46, 72);
+            using var b = new Drawing.SolidBrush(fill);
+            using var p = new Drawing.Pen(accent, 1f);
+            e.Graphics.FillRectangle(b, rect);
+            e.Graphics.DrawRectangle(p, rect);
+            using var pen = new Drawing.Pen(accent, 2f);
+            e.Graphics.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.DrawLines(pen, new[]
+            {
+                new Drawing.Point(rect.Left + 4, rect.Top + rect.Height / 2),
+                new Drawing.Point(rect.Left + 7, rect.Bottom - 5),
+                new Drawing.Point(rect.Right - 4, rect.Top + 5)
+            });
+        }
+        protected override void OnRenderSeparator(Forms.ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            var sep = _light ? Drawing.Color.FromArgb(214, 223, 236) : Drawing.Color.FromArgb(34, 48, 71);
+            using var p = new Drawing.Pen(sep);
+            e.Graphics.DrawLine(p, 10, y, e.Item.Width - 10, y);
+        }
+    }
+
+    private sealed class ThemedTrayColorTable : Forms.ProfessionalColorTable
+    {
+        private readonly bool _light;
+        public ThemedTrayColorTable(bool light) { _light = light; }
+        public override Drawing.Color ToolStripDropDownBackground => _light ? Drawing.Color.FromArgb(255, 255, 255) : Drawing.Color.FromArgb(13, 19, 31);
+        public override Drawing.Color ImageMarginGradientBegin => ToolStripDropDownBackground;
+        public override Drawing.Color ImageMarginGradientMiddle => ToolStripDropDownBackground;
+        public override Drawing.Color ImageMarginGradientEnd => ToolStripDropDownBackground;
+        public override Drawing.Color MenuBorder => _light ? Drawing.Color.FromArgb(182, 196, 214) : Drawing.Color.FromArgb(52, 74, 107);
+        public override Drawing.Color MenuItemBorder => _light ? Drawing.Color.FromArgb(125, 211, 252) : Drawing.Color.FromArgb(56, 189, 248);
+        public override Drawing.Color MenuItemSelected => _light ? Drawing.Color.FromArgb(232, 244, 253) : Drawing.Color.FromArgb(24, 40, 62);
+        public override Drawing.Color MenuItemSelectedGradientBegin => MenuItemSelected;
+        public override Drawing.Color MenuItemSelectedGradientEnd => MenuItemSelected;
+        public override Drawing.Color MenuItemPressedGradientBegin => MenuItemSelected;
+        public override Drawing.Color MenuItemPressedGradientEnd => MenuItemSelected;
+        public override Drawing.Color CheckBackground => Drawing.Color.Transparent;
+        public override Drawing.Color CheckSelectedBackground => Drawing.Color.Transparent;
+        public override Drawing.Color CheckPressedBackground => Drawing.Color.Transparent;
+        public override Drawing.Color SeparatorDark => _light ? Drawing.Color.FromArgb(214, 223, 236) : Drawing.Color.FromArgb(34, 48, 71);
+        public override Drawing.Color SeparatorLight => SeparatorDark;
     }
 
     internal void ToggleTrayMixer()
@@ -560,6 +810,9 @@ public partial class App : System.Windows.Application
 
     private void ExitApp()
     {
+        _trayClickTimer?.Stop();
+        _trayClickTimer?.Dispose();
+        _trayClickTimer = null;
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;

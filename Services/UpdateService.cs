@@ -44,7 +44,7 @@ internal static class UpdateService
     public static string GetCurrentVersionString()
     {
         var v = Assembly.GetExecutingAssembly().GetName().Version;
-        if (v == null) return "3.1.0";
+        if (v == null) return "3.4.0";
         return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
     }
 
